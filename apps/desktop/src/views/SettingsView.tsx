@@ -8,6 +8,7 @@ import {
 } from "../api";
 import { Icon, Modal, downloadTextFile, formatUptime } from "../ui";
 import { ToastTone } from "../types";
+import { McpAccessCard } from "../components/McpAccess";
 
 const NATIVE_MODE_COPY: Record<DaemonSettings["native_firewall_mode"], string> = {
   observe: "Read-only inventory of native firewall rules. Ingall never changes them.",
@@ -639,6 +640,8 @@ export function SettingsView({
               </div>
             </div>
           </section>
+
+          <McpAccessCard onNotify={onNotify} />
         </div>
 
         <div className="settings-footer" hidden={!dirty}>

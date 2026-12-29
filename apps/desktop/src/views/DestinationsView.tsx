@@ -13,7 +13,7 @@ import {
 import { CountryStat, WorldMap, nodeStatusOf } from "../components/WorldMap";
 import { countryEntry } from "../components/worldData";
 import { analyzeConnection } from "../connectionPrivacy";
-import { Icon, AppIcon, appIconPath, countryFlag, countryName } from "../ui";
+import { Icon, AppIcon, Modal, appIconPath, countryFlag, countryName } from "../ui";
 
 export function DestinationsView({
   flows,
@@ -22,6 +22,7 @@ export function DestinationsView({
   apps,
   local,
   onRefreshLocation,
+  onSetTimezone,
   locationBusy = false,
   locationUpdatedAt = null,
   onAddGeoRule,
@@ -33,6 +34,7 @@ export function DestinationsView({
   apps: AppIdentity[];
   local: LocalLocation | null;
   onRefreshLocation?: () => Promise<void>;
+  onSetTimezone?: (timezone: string) => Promise<void>;
   locationBusy?: boolean;
   locationUpdatedAt?: number | null;
   onAddGeoRule: (country: string, direction: Direction) => Promise<void>;
@@ -45,7 +47,33 @@ export function DestinationsView({
   const [blockDir, setBlockDir] = useState<Direction>("outbound");
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [busyCode, setBusyCode] = useState<string | null>(null);
+  const [tzDialog, setTzDialog] = useState<{ target: string; restore: boolean } | null>(null);
+  const [tzBusy, setTzBusy] = useState(false);
+  const [tzError, setTzError] = useState<string | null>(null);
+  const [previousTimezone, setPreviousTimezone] = useState<string | null>(null);
   const assessment = useMemo(() => analyzeConnection(local), [local]);
+  const exitTimezone = local?.timezone ?? null;
+  const canAlignTimezone = Boolean(assessment?.timezoneMismatch && exitTimezone && onSetTimezone);
+  const canRestoreTimezone = Boolean(
+    previousTimezone && local?.systemTimezone && local.systemTimezone !== previousTimezone && onSetTimezone,
+  );
+
+  const applyTimezone = async () => {
+    if (!tzDialog || !onSetTimezone || tzBusy) return;
+    setTzBusy(true);
+    setTzError(null);
+    try {
+      const before = local?.systemTimezone ?? null;
+      await onSetTimezone(tzDialog.target);
+      if (!tzDialog.restore && before && before !== tzDialog.target) setPreviousTimezone(before);
+      if (tzDialog.restore) setPreviousTimezone(null);
+      setTzDialog(null);
+    } catch (err) {
+      setTzError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTzBusy(false);
+    }
+  };
 
   const countryBlockRules = useMemo(
     () =>
@@ -602,12 +630,25 @@ export function DestinationsView({
                   this connection.
                 </div>
               </div>
-              <div className={`privacy-score is-${assessment.grade}`}>
-                <span className="privacy-score-num">{assessment.score}</span>
-                <span className="privacy-score-meta">
-                  <strong>{assessment.gradeLabel}</strong>
-                  <span>/100 · {assessment.kindLabel}</span>
-                </span>
+              <div className="privacy-panel-actions">
+                {onRefreshLocation && (
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    disabled={locationBusy}
+                    title="Re-run the egress lookup and local network posture checks"
+                    onClick={() => void onRefreshLocation()}
+                  >
+                    <Icon name="refresh" className={`icon-sm ${locationBusy ? "spin" : ""}`} />
+                    <span>{locationBusy ? "Checking…" : "Check again"}</span>
+                  </button>
+                )}
+                <div className={`privacy-score is-${assessment.grade}`}>
+                  <span className="privacy-score-num">{assessment.score}</span>
+                  <span className="privacy-score-meta">
+                    <strong>{assessment.gradeLabel}</strong>
+                    <span>/100 · {assessment.kindLabel}</span>
+                  </span>
+                </div>
               </div>
             </div>
             <div className="privacy-layout">
@@ -620,6 +661,35 @@ export function DestinationsView({
                     </div>
                     <div className="privacy-signal-val">{sig.value}</div>
                     <div className="privacy-signal-detail">{sig.detail}</div>
+                    {sig.id === "timezone" && (canAlignTimezone || canRestoreTimezone) && (
+                      <div className="privacy-signal-actions">
+                        {canAlignTimezone && exitTimezone && (
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-secondary"
+                            onClick={() => {
+                              setTzError(null);
+                              setTzDialog({ target: exitTimezone, restore: false });
+                            }}
+                          >
+                            <Icon name="clock" className="icon-sm" />
+                            <span>Align timezone to {exitTimezone}</span>
+                          </button>
+                        )}
+                        {canRestoreTimezone && previousTimezone && (
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-ghost"
+                            onClick={() => {
+                              setTzError(null);
+                              setTzDialog({ target: previousTimezone, restore: true });
+                            }}
+                          >
+                            Restore {previousTimezone}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -802,6 +872,57 @@ export function DestinationsView({
           </section>
         </div>
       </div>
+
+      {tzDialog && (
+        <Modal
+          title={tzDialog.restore ? "Restore previous timezone?" : "Align system timezone?"}
+          sub={
+            tzDialog.restore
+              ? `Change the system timezone back to ${tzDialog.target}.`
+              : `Match the system timezone to the active connection timezone (${tzDialog.target}).`
+          }
+          icon="clock"
+          tone="accent"
+          onClose={() => {
+            if (!tzBusy) setTzDialog(null);
+          }}
+          footer={
+            <>
+              <button
+                className="btn btn-secondary"
+                disabled={tzBusy}
+                onClick={() => setTzDialog(null)}
+              >
+                Cancel
+              </button>
+              <button className="btn btn-primary" disabled={tzBusy} onClick={() => void applyTimezone()}>
+                {tzBusy ? "Updating…" : tzDialog.restore ? "Restore timezone" : "Align timezone"}
+              </button>
+            </>
+          }
+        >
+          <div className="notice notice-warn">
+            <Icon name="alert" className="icon-sm" />
+            <div>
+              {tzDialog.restore
+                ? "This restores the system timezone recorded before alignment. Administrator approval may be required."
+                : "This changes the macOS system timezone through an administrator prompt. It helps clock and IP timezones match while the VPN connection is active. Restore your original timezone when the VPN is disconnected if needed."}
+            </div>
+          </div>
+          <div className="tz-change-row">
+            <span className="kv-key">System timezone</span>
+            <span className="mono">
+              {local?.systemTimezone || "unknown"} → {tzDialog.target}
+            </span>
+          </div>
+          {tzError && (
+            <div className="notice notice-danger" style={{ marginTop: 10 }}>
+              <Icon name="alert" className="icon-sm" />
+              <div>{tzError}</div>
+            </div>
+          )}
+        </Modal>
+      )}
     </section>
   );
 }

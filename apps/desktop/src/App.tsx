@@ -4,6 +4,7 @@ import {
   AppIdentity,
   installProtection,
   readProtectionLog,
+  setSystemTimezone,
   BlockedEvent,
   callDaemon,
   DaemonSettings,
@@ -272,6 +273,15 @@ export function App() {
       }
     },
     [notify],
+  );
+
+  const alignSystemTimezone = useCallback(
+    async (timezone: string) => {
+      await setSystemTimezone(timezone);
+      await refreshLocalLocation(false);
+      notify(`System timezone aligned to ${timezone}`, "ok");
+    },
+    [refreshLocalLocation, notify],
   );
 
   const refreshAll = useCallback(async () => {
@@ -1143,6 +1153,7 @@ export function App() {
                   onRefreshLocation={async () => {
                     await refreshLocalLocation(true);
                   }}
+                  onSetTimezone={alignSystemTimezone}
                   locationBusy={locationBusy}
                   locationUpdatedAt={locationUpdatedAt}
                   onAddGeoRule={addGeoRule}

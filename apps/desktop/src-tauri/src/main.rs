@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod mcp;
+
 use base64::Engine as _;
 use ingall_core::{IpcCommand, IpcRequestEnvelope, IpcResponseEnvelope, API_VERSION};
 use std::collections::HashMap;
@@ -67,7 +69,7 @@ where
 }
 
 #[cfg(unix)]
-async fn send_daemon_command(command: IpcCommand) -> Result<IpcResponseEnvelope, String> {
+pub(crate) async fn send_daemon_command(command: IpcCommand) -> Result<IpcResponseEnvelope, String> {
     let mut stream = None;
     let mut socket_path = String::new();
     let mut default_err: Option<String> = None;
@@ -98,7 +100,7 @@ async fn send_daemon_command(command: IpcCommand) -> Result<IpcResponseEnvelope,
 
 /// Windows: connect to the `ingalld` named pipe (`\\.\pipe\ingalld`).
 #[cfg(windows)]
-async fn send_daemon_command(command: IpcCommand) -> Result<IpcResponseEnvelope, String> {
+pub(crate) async fn send_daemon_command(command: IpcCommand) -> Result<IpcResponseEnvelope, String> {
     use tokio::net::windows::named_pipe::ClientOptions;
 
     let pipe = std::env::var("INGALL_SOCKET")
@@ -338,7 +340,7 @@ fn render_workspace_icon(_bundle_path: &str) -> Option<String> {
    -------------------------------------------------------------------------- */
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct LocalLocation {
+pub(crate) struct LocalLocation {
     lat: f64,
     lon: f64,
     country_code: Option<String>,
@@ -791,30 +793,111 @@ fn network_local_location() -> Option<LocalLocation> {
     rx.recv_timeout(std::time::Duration::from_millis(3800)).ok()
 }
 
+/// Collect current egress location plus local VPN/proxy/DNS route posture.
+/// Blocking (runs curl and system commands); call from a blocking thread.
+pub(crate) fn collect_local_location() -> Option<LocalLocation> {
+    let offline = local_location();
+    let ctx = system_network_context();
+    let mut loc = network_local_location().or_else(|| offline.clone())?;
+    loc.system_timezone = offline
+        .as_ref()
+        .map(|o| o.timezone.clone())
+        .or_else(system_timezone);
+    loc.system_country_code = offline.as_ref().and_then(|o| o.country_code.clone());
+    loc.default_route_interface = ctx.default_route_v4;
+    loc.default_route_interface_v6 = ctx.default_route_v6;
+    loc.vpn_services = ctx.vpn_services;
+    loc.system_proxy = ctx.system_proxy;
+    loc.dns_servers = ctx.dns_servers;
+    Some(loc)
+}
+
 /// Refreshable egress location and system network posture: tries the public IP
 /// lookup first so VPN changes are reflected, falling back to the system time
 /// zone when offline, and always adds VPN/proxy/DNS/route context.
 #[tauri::command]
 async fn get_local_location() -> Option<LocalLocation> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let offline = local_location();
-        let ctx = system_network_context();
-        let mut loc = network_local_location().or_else(|| offline.clone())?;
-        loc.system_timezone = offline
-            .as_ref()
-            .map(|o| o.timezone.clone())
-            .or_else(system_timezone);
-        loc.system_country_code = offline.as_ref().and_then(|o| o.country_code.clone());
-        loc.default_route_interface = ctx.default_route_v4;
-        loc.default_route_interface_v6 = ctx.default_route_v6;
-        loc.vpn_services = ctx.vpn_services;
-        loc.system_proxy = ctx.system_proxy;
-        loc.dns_servers = ctx.dns_servers;
-        Some(loc)
-    })
-    .await
-    .ok()
-    .flatten()
+    tauri::async_runtime::spawn_blocking(collect_local_location)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Validate an IANA timezone name against the system zoneinfo database.
+fn valid_timezone(tz: &str) -> bool {
+    let t = tz.trim();
+    if t.is_empty() || t.len() > 100 || t != tz {
+        return false;
+    }
+    if t.contains("..") || t.starts_with('/') || t.contains('\\') {
+        return false;
+    }
+    if !t
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
+    {
+        return false;
+    }
+    Path::new("/usr/share/zoneinfo").join(t).is_file()
+}
+
+/// Change the macOS (or Linux) system timezone after explicit user action.
+/// macOS asks for administrator approval through the native password prompt.
+#[tauri::command]
+async fn set_system_timezone(timezone: String) -> Result<String, String> {
+    if !valid_timezone(&timezone) {
+        return Err("Unknown or invalid timezone".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || apply_system_timezone(&timezone))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn apply_system_timezone(timezone: &str) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let shell = format!(
+            "/usr/sbin/systemsetup -settimezone {}",
+            shell_single_quote(timezone)
+        );
+        let apple = format!(
+            "do shell script \"{}\" with administrator privileges",
+            applescript_escape(&shell)
+        );
+        let out = std::process::Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(&apple)
+            .output()
+            .map_err(|e| format!("failed to open the authorization prompt: {e}"))?;
+        if out.status.success() {
+            Ok(format!("System timezone set to {timezone}"))
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if err.contains("-128") || err.to_lowercase().contains("cancel") {
+                Err("Authorization was cancelled.".to_string())
+            } else {
+                Err(format!("Could not change timezone: {err}"))
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let out = std::process::Command::new("pkexec")
+            .args(["timedatectl", "set-timezone", timezone])
+            .output()
+            .map_err(|e| format!("Could not run timedatectl: {e}"))?;
+        if out.status.success() {
+            Ok(format!("System timezone set to {timezone}"))
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(format!("Could not change timezone: {err}"))
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = timezone;
+        Err("Changing the system timezone is not supported on this platform yet.".to_string())
+    }
 }
 
 /* --------------------------------------------------------------------------
@@ -1061,7 +1144,12 @@ fn main() {
             lookup_ips,
             install_protection,
             read_protection_log,
-            reveal_path
+            reveal_path,
+            set_system_timezone,
+            mcp::mcp_enable,
+            mcp::mcp_disable,
+            mcp::mcp_status,
+            mcp::mcp_suspend_session
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ingall desktop shell");
@@ -1212,6 +1300,15 @@ mod tests {
         let loc = parse_egress_json(&ipinfo_org).expect("ipinfo org parsing");
         assert_eq!(loc.asn.as_deref(), Some("AS13335"));
         assert_eq!(loc.org.as_deref(), Some("AS13335 Cloudflare, Inc."));
+    }
+
+    #[test]
+    fn rejects_unsafe_timezone_names() {
+        assert!(!valid_timezone(""));
+        assert!(!valid_timezone("../../etc/passwd"));
+        assert!(!valid_timezone("/etc/localtime"));
+        assert!(!valid_timezone("America/Toronto; rm -rf /"));
+        assert!(!valid_timezone("America Toronto"));
     }
 
     #[test]

@@ -1,0 +1,1132 @@
+//! Local-only MCP (Model Context Protocol) server for agent access.
+//!
+//! Security model:
+//! - Listener binds 127.0.0.1 only, starts only while a token grant is active,
+//!   and stops automatically when the grant expires or is revoked.
+//! - Every request requires `Authorization: Bearer <random token>`, compared in
+//!   constant time. Tokens live in memory only and are never written to disk.
+//! - Requests with an `Origin` header are rejected (blocks browser/webpage use).
+//! - Sessions created by `initialize` are tracked per client and can be
+//!   suspended individually; tool calls are recorded in an in-memory audit log.
+
+use crate::{collect_local_location, send_daemon_command};
+use base64::Engine as _;
+use ingall_core::{
+    Direction, IpcCommand, Protocol, RuleAction, RuleMatch, RuleScope, API_VERSION,
+};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const MCP_PREFERRED_PORT: u16 = 47123;
+const MCP_MAX_AUDIT: usize = 120;
+const MCP_MAX_SESSIONS: usize = 50;
+const MCP_MAX_DURATION_SECS: u64 = 30 * 24 * 3600;
+
+#[derive(Debug, Clone)]
+struct McpGrant {
+    token: String,
+    created_at_ms: u64,
+    expires_at_ms: u64,
+    duration_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSessionView {
+    session_id: String,
+    client_name: String,
+    client_version: String,
+    connected_at_ms: u64,
+    last_seen_ms: u64,
+    call_count: u64,
+    suspended: bool,
+    last_tool: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAuditEntry {
+    ts_ms: u64,
+    session_id: Option<String>,
+    client_name: Option<String>,
+    tool: String,
+    detail: String,
+    ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpStatus {
+    active: bool,
+    endpoint: Option<String>,
+    token: Option<String>,
+    port: Option<u16>,
+    enabled_at_ms: Option<u64>,
+    expires_at_ms: Option<u64>,
+    remaining_secs: Option<u64>,
+    duration_secs: Option<u64>,
+    sessions: Vec<McpSessionView>,
+    audit: Vec<McpAuditEntry>,
+}
+
+#[derive(Default)]
+struct McpState {
+    grant: Option<McpGrant>,
+    sessions: Vec<McpSessionView>,
+    audit: VecDeque<McpAuditEntry>,
+    port: Option<u16>,
+    server_running: bool,
+}
+
+fn state() -> &'static Arc<Mutex<McpState>> {
+    static STATE: OnceLock<Arc<Mutex<McpState>>> = OnceLock::new();
+    STATE.get_or_init(|| Arc::new(Mutex::new(McpState::default())))
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn random_bytes(len: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; len];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut buf).is_ok() {
+                return buf;
+            }
+        }
+    }
+    let mut seed = now_ms() ^ ((std::process::id() as u64) << 32) ^ 0x9e37_79b9_7f4a_7c15;
+    for b in &mut buf {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *b = (seed >> 33) as u8;
+    }
+    buf
+}
+
+fn random_token() -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes(32))
+}
+
+fn random_session_id() -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes(18))
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn prune_grant(st: &mut McpState) {
+    let now = now_ms();
+    if let Some(grant) = &st.grant {
+        if now >= grant.expires_at_ms {
+            st.grant = None;
+            st.audit.push_front(McpAuditEntry {
+                ts_ms: now,
+                session_id: None,
+                client_name: None,
+                tool: "token_expired".into(),
+                detail: "MCP access expired automatically".into(),
+                ok: true,
+            });
+            st.audit.truncate(MCP_MAX_AUDIT);
+        }
+    }
+}
+
+fn push_audit(
+    st: &mut McpState,
+    session_id: Option<String>,
+    client_name: Option<String>,
+    tool: &str,
+    detail: String,
+    ok: bool,
+) {
+    st.audit.push_front(McpAuditEntry {
+        ts_ms: now_ms(),
+        session_id,
+        client_name,
+        tool: tool.to_string(),
+        detail,
+        ok,
+    });
+    st.audit.truncate(MCP_MAX_AUDIT);
+}
+
+fn build_status_locked(st: &mut McpState) -> McpStatus {
+    prune_grant(st);
+    let now = now_ms();
+    let (active, endpoint, token, enabled_at_ms, expires_at_ms, remaining_secs, duration_secs) =
+        if let Some(g) = &st.grant {
+            let endpoint = st
+                .port
+                .map(|p| format!("http://127.0.0.1:{p}/mcp"));
+            (
+                true,
+                endpoint,
+                Some(g.token.clone()),
+                Some(g.created_at_ms),
+                Some(g.expires_at_ms),
+                Some(g.expires_at_ms.saturating_sub(now) / 1000),
+                Some(g.duration_secs),
+            )
+        } else {
+            (false, None, None, None, None, None, None)
+        };
+    McpStatus {
+        active,
+        endpoint,
+        token,
+        port: st.port,
+        enabled_at_ms,
+        expires_at_ms,
+        remaining_secs,
+        duration_secs,
+        sessions: st.sessions.clone(),
+        audit: st.audit.iter().cloned().collect(),
+    }
+}
+
+fn status() -> McpStatus {
+    let mut st = state().lock().unwrap();
+    build_status_locked(&mut st)
+}
+
+#[tauri::command]
+pub async fn mcp_enable(duration_secs: u64) -> Result<McpStatus, String> {
+    if !(60..=MCP_MAX_DURATION_SECS).contains(&duration_secs) {
+        return Err("Duration must be between 1 minute and 30 days.".to_string());
+    }
+    let now = now_ms();
+    let grant = McpGrant {
+        token: random_token(),
+        created_at_ms: now,
+        expires_at_ms: now.saturating_add(duration_secs.saturating_mul(1000)),
+        duration_secs,
+    };
+    {
+        let mut st = state().lock().unwrap();
+        st.grant = Some(grant);
+        st.sessions.clear();
+        push_audit(
+            &mut st,
+            None,
+            None,
+            "token_enabled",
+            format!("MCP token created for {} minute(s)", (duration_secs / 60).max(1)),
+            true,
+        );
+    }
+    if let Err(err) = ensure_server().await {
+        let mut st = state().lock().unwrap();
+        st.grant = None;
+        st.server_running = false;
+        st.port = None;
+        return Err(err);
+    }
+    Ok(status())
+}
+
+#[tauri::command]
+pub fn mcp_disable() -> McpStatus {
+    let mut st = state().lock().unwrap();
+    if st.grant.is_some() {
+        st.grant = None;
+        push_audit(
+            &mut st,
+            None,
+            None,
+            "token_revoked",
+            "MCP token revoked by user".into(),
+            true,
+        );
+    }
+    build_status_locked(&mut st)
+}
+
+#[tauri::command]
+pub fn mcp_status() -> McpStatus {
+    status()
+}
+
+#[tauri::command]
+pub fn mcp_suspend_session(session_id: String, suspended: bool) -> Result<McpStatus, String> {
+    let mut st = state().lock().unwrap();
+    let Some(session) = st.sessions.iter_mut().find(|s| s.session_id == session_id) else {
+        return Err("Session not found".to_string());
+    };
+    session.suspended = suspended;
+    let client_name = Some(session.client_name.clone());
+    push_audit(
+        &mut st,
+        Some(session_id),
+        client_name,
+        if suspended {
+            "session_suspended"
+        } else {
+            "session_resumed"
+        },
+        if suspended {
+            "Agent session suspended by user".into()
+        } else {
+            "Agent session resumed by user".into()
+        },
+        true,
+    );
+    Ok(build_status_locked(&mut st))
+}
+
+async fn ensure_server() -> Result<u16, String> {
+    {
+        let st = state().lock().unwrap();
+        if st.server_running {
+            if let Some(port) = st.port {
+                return Ok(port);
+            }
+        }
+    }
+    let listener = match TcpListener::bind(("127.0.0.1", MCP_PREFERRED_PORT)).await {
+        Ok(l) => l,
+        Err(_) => TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|e| format!("Could not start local MCP listener: {e}"))?,
+    };
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Could not read MCP listener address: {e}"))?
+        .port();
+    {
+        let mut st = state().lock().unwrap();
+        st.port = Some(port);
+        st.server_running = true;
+    }
+    let shared = state().clone();
+    tauri::async_runtime::spawn(async move {
+        run_server(listener, shared, port).await;
+    });
+    Ok(port)
+}
+
+async fn run_server(listener: TcpListener, shared: Arc<Mutex<McpState>>, port: u16) {
+    loop {
+        let active = {
+            let mut st = shared.lock().unwrap();
+            prune_grant(&mut st);
+            if st.grant.is_none() {
+                if st.port == Some(port) {
+                    st.port = None;
+                    st.server_running = false;
+                }
+                false
+            } else {
+                true
+            }
+        };
+        if !active {
+            break;
+        }
+        match tokio::time::timeout(Duration::from_millis(400), listener.accept()).await {
+            Ok(Ok((stream, _peer))) => {
+                let st = shared.clone();
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(20), handle_connection(stream, st))
+                        .await;
+                });
+            }
+            Ok(Err(_)) => {
+                let mut st = shared.lock().unwrap();
+                if st.port == Some(port) {
+                    st.port = None;
+                    st.server_running = false;
+                }
+                break;
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+struct HttpRequest {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.len() > 128 * 1024 {
+            return None;
+        }
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+    }
+    let head = String::from_utf8_lossy(&buf[..header_end - 4]);
+    let mut lines = head.lines();
+    let first = lines.next()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.split('?').next()?.to_string();
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    let content_length = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    if content_length > 1024 * 1024 {
+        return None;
+    }
+    while buf.len() < header_end + content_length {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.len() > header_end + content_length + 4096 {
+            break;
+        }
+    }
+    let body = buf
+        .get(header_end..header_end + content_length)
+        .unwrap_or(&[])
+        .to_vec();
+    Some(HttpRequest {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+async fn write_http(
+    stream: &mut TcpStream,
+    status: u16,
+    body: Option<&Value>,
+    extra_headers: &[(&str, &str)],
+) {
+    let reason = match status {
+        200 => "OK",
+        202 => "Accepted",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        500 => "Internal Server Error",
+        _ => "OK",
+    };
+    let payload = body.map(|b| b.to_string()).unwrap_or_default();
+    let mut head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        payload.len()
+    );
+    for (k, v) in extra_headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    let _ = stream.write_all(head.as_bytes()).await;
+    if !payload.is_empty() {
+        let _ = stream.write_all(payload.as_bytes()).await;
+    }
+    let _ = stream.flush().await;
+}
+
+fn json_rpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message }
+    })
+}
+
+async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) {
+    let Some(req) = read_http_request(&mut stream).await else {
+        return;
+    };
+    // Reject browser-originated requests (DNS rebinding / CSRF hardening).
+    if req.headers.contains_key("origin") {
+        write_http(&mut stream, 403, Some(&json!({"error": "Browser origins are not allowed"})), &[]).await;
+        return;
+    }
+    if let Some(host) = req.headers.get("host") {
+        let h = host.to_ascii_lowercase();
+        if !(h.starts_with("127.0.0.1") || h.starts_with("localhost")) {
+            write_http(&mut stream, 403, Some(&json!({"error": "Invalid Host header"})), &[]).await;
+            return;
+        }
+    }
+    // Authentication + active grant check.
+    let auth_ok = {
+        let mut st = shared.lock().unwrap();
+        prune_grant(&mut st);
+        let header = req.headers.get("authorization").map(String::as_str).unwrap_or("");
+        let token = header.strip_prefix("Bearer ").or_else(|| header.strip_prefix("bearer "));
+        match (&st.grant, token) {
+            (Some(g), Some(t)) => constant_time_eq(&g.token, t.trim()),
+            _ => false,
+        }
+    };
+    if !auth_ok {
+        write_http(
+            &mut stream,
+            401,
+            Some(&json!({"error": "Missing, invalid, or expired MCP token"})),
+            &[("WWW-Authenticate", "Bearer")],
+        )
+        .await;
+        return;
+    }
+    if req.path != "/mcp" {
+        write_http(&mut stream, 404, Some(&json!({"error": "Use POST /mcp"})), &[]).await;
+        return;
+    }
+    if req.method == "GET" {
+        write_http(
+            &mut stream,
+            405,
+            Some(&json!({"error": "SSE stream is not offered; use POST /mcp"})),
+            &[("Allow", "POST")],
+        )
+        .await;
+        return;
+    }
+    if req.method != "POST" {
+        write_http(&mut stream, 405, Some(&json!({"error": "Method not allowed"})), &[("Allow", "POST")]).await;
+        return;
+    }
+    let Ok(message) = serde_json::from_slice::<Value>(&req.body) else {
+        write_http(&mut stream, 400, Some(&json_rpc_error(Value::Null, -32700, "Parse error")), &[]).await;
+        return;
+    };
+    let method = message.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+    let id = message.get("id").cloned();
+    let session_header = req.headers.get("mcp-session-id").cloned();
+
+    // initialize handshake (token already validated; no session yet).
+    if method == "initialize" {
+        let client_name = message
+            .pointer("/params/clientInfo/name")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown-client")
+            .to_string();
+        let client_version = message
+            .pointer("/params/clientInfo/version")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let requested_version = message
+            .pointer("/params/protocolVersion")
+            .and_then(Value::as_str)
+            .unwrap_or("2025-03-26")
+            .to_string();
+        let session_id = random_session_id();
+        let now = now_ms();
+        {
+            let mut st = shared.lock().unwrap();
+            if st.sessions.len() >= MCP_MAX_SESSIONS {
+                st.sessions.remove(0);
+            }
+            st.sessions.push(McpSessionView {
+                session_id: session_id.clone(),
+                client_name: client_name.clone(),
+                client_version: client_version.clone(),
+                connected_at_ms: now,
+                last_seen_ms: now,
+                call_count: 0,
+                suspended: false,
+                last_tool: None,
+            });
+            push_audit(
+                &mut st,
+                Some(session_id.clone()),
+                Some(client_name.clone()),
+                "initialize",
+                format!("Agent connected ({client_version})"),
+                true,
+            );
+        }
+        let response = if let Some(id) = id {
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": requested_version,
+                    "capabilities": { "tools": { "listChanged": false } },
+                    "serverInfo": { "name": "ingall-firewall", "version": API_VERSION }
+                }
+            })
+        } else {
+            return;
+        };
+        write_http(
+            &mut stream,
+            200,
+            Some(&response),
+            &[("Mcp-Session-Id", &session_id)],
+        )
+        .await;
+        return;
+    }
+
+    // Notifications do not need a response body.
+    if id.is_none() {
+        write_http(&mut stream, 202, None, &[]).await;
+        return;
+    }
+    let id_value = id.unwrap_or(Value::Null);
+
+    let Some(session_id) = session_header else {
+        write_http(
+            &mut stream,
+            400,
+            Some(&json_rpc_error(id_value, -32001, "Missing Mcp-Session-Id header; call initialize first")),
+            &[],
+        )
+        .await;
+        return;
+    };
+    // Validate session and lock-suspended state.
+    let session_info = {
+        let st = shared.lock().unwrap();
+        st.sessions
+            .iter()
+            .find(|s| s.session_id == session_id)
+            .map(|s| (s.client_name.clone(), s.suspended))
+    };
+    let Some((client_name, suspended)) = session_info else {
+        write_http(
+            &mut stream,
+            404,
+            Some(&json_rpc_error(id_value, -32001, "Unknown MCP session; call initialize")),
+            &[],
+        )
+        .await;
+        return;
+    };
+    if suspended {
+        {
+            let mut st = shared.lock().unwrap();
+            push_audit(
+                &mut st,
+                Some(session_id.clone()),
+                Some(client_name.clone()),
+                &method,
+                "Rejected: session is suspended".into(),
+                false,
+            );
+        }
+        write_http(
+            &mut stream,
+            403,
+            Some(&json_rpc_error(id_value, -32001, "Session suspended by user")),
+            &[],
+        )
+        .await;
+        return;
+    }
+
+    let response = match method.as_str() {
+        "ping" => json!({"jsonrpc": "2.0", "id": id_value, "result": {}}),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id_value,
+            "result": { "tools": tool_definitions() }
+        }),
+        "tools/call" => {
+            let tool_name = message
+                .pointer("/params/name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let args = message
+                .pointer("/params/arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let result = call_tool(&tool_name, &args).await;
+            let (text, ok, detail) = match &result {
+                Ok(value) => (
+                    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
+                    true,
+                    summarize_args(&args),
+                ),
+                Err(err) => (format!("Error: {err}"), false, summarize_args(&args)),
+            };
+            {
+                let mut st = shared.lock().unwrap();
+                if let Some(s) = st.sessions.iter_mut().find(|s| s.session_id == session_id) {
+                    s.last_seen_ms = now_ms();
+                    s.call_count = s.call_count.saturating_add(1);
+                    s.last_tool = Some(tool_name.clone());
+                }
+                push_audit(
+                    &mut st,
+                    Some(session_id.clone()),
+                    Some(client_name.clone()),
+                    &format!("tools/call:{tool_name}"),
+                    detail,
+                    ok,
+                );
+            }
+            json!({
+                "jsonrpc": "2.0",
+                "id": id_value,
+                "result": {
+                    "content": [{ "type": "text", "text": text }],
+                    "isError": !ok
+                }
+            })
+        }
+        _ => {
+            let mut st = shared.lock().unwrap();
+            push_audit(
+                &mut st,
+                Some(session_id.clone()),
+                Some(client_name.clone()),
+                &method,
+                "Unknown method".into(),
+                false,
+            );
+            drop(st);
+            json_rpc_error(id_value, -32601, "Method not found")
+        }
+    };
+
+    // Update last_seen for non-tool-call requests.
+    if method != "tools/call" {
+        let mut st = shared.lock().unwrap();
+        if let Some(s) = st.sessions.iter_mut().find(|s| s.session_id == session_id) {
+            s.last_seen_ms = now_ms();
+        }
+    }
+    write_http(&mut stream, 200, Some(&response), &[]).await;
+}
+
+fn tool_definitions() -> Value {
+    let obj = |props: Value, required: Vec<&str>| {
+        json!({
+            "type": "object",
+            "properties": props,
+            "required": required,
+            "additionalProperties": false
+        })
+    };
+    json!([
+        {
+            "name": "ingall_get_status",
+            "description": "Return daemon status, capabilities, panic state, rule/app counts and blocked-event count.",
+            "inputSchema": obj(json!({}), vec![])
+        },
+        {
+            "name": "ingall_list_apps",
+            "description": "List known applications with app_id, display_name, bundle_id, signer, canonical_path, isolated state and signature mismatch flag. Use app_id when creating app-scoped rules or changing isolation.",
+            "inputSchema": obj(json!({}), vec![])
+        },
+        {
+            "name": "ingall_list_rules",
+            "description": "List firewall rules with IDs, scope, action, direction, priority, enabled state and match criteria.",
+            "inputSchema": obj(json!({}), vec![])
+        },
+        {
+            "name": "ingall_create_rule",
+            "description": "Create a firewall rule. scope is one of app, bundle, domain, ip, cidr, country, port, listening_port, global. target is the app_id, bundle_id, domain, IP, CIDR, two-letter country code, or port number (ignored for global). action is allow, block or ask. direction is outbound (default), inbound or both. priority defaults to 50. protocol is any (default), tcp or udp. For listening_port, localhost_only defaults to true.",
+            "inputSchema": obj(json!({
+                "name": {"type": "string", "description": "Human-readable rule name"},
+                "scope": {"type": "string", "enum": ["app", "bundle", "domain", "ip", "cidr", "country", "port", "listening_port", "global"]},
+                "action": {"type": "string", "enum": ["allow", "block", "ask"]},
+                "target": {"type": "string", "description": "Match target appropriate for the scope"},
+                "direction": {"type": "string", "enum": ["outbound", "inbound", "both"]},
+                "priority": {"type": "integer", "minimum": 1, "maximum": 99},
+                "protocol": {"type": "string", "enum": ["any", "tcp", "udp"]},
+                "localhost_only": {"type": "boolean"}
+            }), vec!["name", "scope", "action", "target"])
+        },
+        {
+            "name": "ingall_toggle_rule",
+            "description": "Enable or disable an existing rule by rule_id.",
+            "inputSchema": obj(json!({
+                "rule_id": {"type": "string"},
+                "enabled": {"type": "boolean"}
+            }), vec!["rule_id", "enabled"])
+        },
+        {
+            "name": "ingall_delete_rule",
+            "description": "Delete an existing rule by rule_id.",
+            "inputSchema": obj(json!({
+                "rule_id": {"type": "string"}
+            }), vec!["rule_id"])
+        },
+        {
+            "name": "ingall_set_app_isolation",
+            "description": "Isolate or restore an application by app_id.",
+            "inputSchema": obj(json!({
+                "app_id": {"type": "string"},
+                "isolated": {"type": "boolean"}
+            }), vec!["app_id", "isolated"])
+        },
+        {
+            "name": "ingall_list_active_flows",
+            "description": "List active network flows with process/app identity, direction, protocol, destination host/IP/port, country and byte counters.",
+            "inputSchema": obj(json!({}), vec![])
+        },
+        {
+            "name": "ingall_list_alerts",
+            "description": "List recent blocked connection events with rule id, app, destination and timestamp.",
+            "inputSchema": obj(json!({
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum alerts to return; defaults to 50"}
+            }), vec![])
+        },
+        {
+            "name": "ingall_list_ports",
+            "description": "List listening TCP ports with bind address, process name, PID and exposed classification.",
+            "inputSchema": obj(json!({}), vec![])
+        },
+        {
+            "name": "ingall_run_threat_sweep",
+            "description": "Run the daemon's deterministic threat sweep and return its findings (exposed ports, signature mismatches, blocked bursts, bypass guard).",
+            "inputSchema": obj(json!({}), vec![])
+        },
+        {
+            "name": "ingall_get_diagnostics",
+            "description": "Return daemon diagnostics including recent logs and counters.",
+            "inputSchema": obj(json!({}), vec![])
+        },
+        {
+            "name": "ingall_connection_integrity",
+            "description": "Refresh and return the current egress IP/location plus local network posture: ASN, organization, ISP, region, system timezone, IPv4/IPv6 default-route interfaces, connected VPN services, system proxy settings and DNS resolvers. Use this to advise on VPN/proxy detection, timezone mismatch, DNS or IPv6 leaks, and whether the egress path looks direct, proxied, VPN or hosting.",
+            "inputSchema": obj(json!({}), vec![])
+        },
+        {
+            "name": "ingall_scan_network",
+            "description": "Run a combined read-only network scan: daemon status, active flows, listening ports, threat sweep findings and fresh connection integrity posture. Useful before advising on suspicious activity or leaks.",
+            "inputSchema": obj(json!({}), vec![])
+        }
+    ])
+}
+
+fn summarize_args(args: &Value) -> String {
+    let Some(map) = args.as_object() else {
+        return String::new();
+    };
+    if map.is_empty() {
+        return "no arguments".to_string();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for (k, v) in map {
+        let val = match v {
+            Value::String(s) => {
+                let trimmed: String = s.chars().take(80).collect();
+                trimmed
+            }
+            other => other.to_string(),
+        };
+        parts.push(format!("{k}={val}"));
+        if parts.len() >= 4 {
+            break;
+        }
+    }
+    parts.join(", ")
+}
+
+async fn daemon_payload(command: IpcCommand) -> Result<Value, String> {
+    let resp = send_daemon_command(command).await?;
+    if !resp.ok {
+        if let Some(err) = resp.error {
+            return Err(format!("{}: {}", err.code, err.message));
+        }
+        return Err("Daemon returned an error".to_string());
+    }
+    match resp.data {
+        Some(data) => {
+            let value = serde_json::to_value(data).map_err(|e| e.to_string())?;
+            Ok(value.get("payload").cloned().unwrap_or(value))
+        }
+        None => Ok(Value::Null),
+    }
+}
+
+fn arg_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn req_str(args: &Value, key: &str) -> Result<String, String> {
+    arg_str(args, key).ok_or_else(|| format!("Missing required string argument: {key}"))
+}
+
+fn parse_scope(raw: &str) -> Result<RuleScope, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "app" => Ok(RuleScope::App),
+        "bundle" => Ok(RuleScope::Bundle),
+        "domain" => Ok(RuleScope::Domain),
+        "ip" => Ok(RuleScope::Ip),
+        "cidr" => Ok(RuleScope::Cidr),
+        "country" => Ok(RuleScope::Country),
+        "port" => Ok(RuleScope::Port),
+        "listening_port" => Ok(RuleScope::ListeningPort),
+        "global" => Ok(RuleScope::Global),
+        other => Err(format!("Unsupported scope: {other}")),
+    }
+}
+
+fn parse_action(raw: &str) -> Result<RuleAction, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "allow" => Ok(RuleAction::Allow),
+        "block" => Ok(RuleAction::Block),
+        "ask" => Ok(RuleAction::Ask),
+        other => Err(format!("Unsupported action: {other}")),
+    }
+}
+
+fn parse_direction(raw: &str) -> Result<Direction, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "outbound" => Ok(Direction::Outbound),
+        "inbound" => Ok(Direction::Inbound),
+        "both" => Ok(Direction::Both),
+        other => Err(format!("Unsupported direction: {other}")),
+    }
+}
+
+fn parse_protocol(raw: &str) -> Result<Protocol, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "any" => Ok(Protocol::Any),
+        "tcp" => Ok(Protocol::Tcp),
+        "udp" => Ok(Protocol::Udp),
+        other => Err(format!("Unsupported protocol: {other}")),
+    }
+}
+
+async fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
+    match name {
+        "ingall_get_status" => daemon_payload(IpcCommand::GetStatus).await,
+        "ingall_list_apps" => daemon_payload(IpcCommand::ListApps).await,
+        "ingall_list_rules" => daemon_payload(IpcCommand::ListRules).await,
+        "ingall_list_active_flows" => daemon_payload(IpcCommand::ListActiveFlows).await,
+        "ingall_list_ports" => daemon_payload(IpcCommand::ListPorts).await,
+        "ingall_run_threat_sweep" => daemon_payload(IpcCommand::RunThreatSweep).await,
+        "ingall_get_diagnostics" => daemon_payload(IpcCommand::GetDiagnostics).await,
+        "ingall_list_alerts" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(50)
+                .clamp(1, 500) as usize;
+            daemon_payload(IpcCommand::ListAlerts { limit }).await
+        }
+        "ingall_toggle_rule" => {
+            let rule_id = req_str(args, "rule_id")?;
+            let enabled = args
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "Missing required boolean argument: enabled".to_string())?;
+            daemon_payload(IpcCommand::ToggleRule { rule_id, enabled }).await
+        }
+        "ingall_delete_rule" => {
+            let rule_id = req_str(args, "rule_id")?;
+            daemon_payload(IpcCommand::DeleteRule { rule_id }).await
+        }
+        "ingall_set_app_isolation" => {
+            let app_id = req_str(args, "app_id")?;
+            let isolated = args
+                .get("isolated")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "Missing required boolean argument: isolated".to_string())?;
+            daemon_payload(IpcCommand::SetAppIsolation { app_id, isolated }).await
+        }
+        "ingall_create_rule" => {
+            let rule_name = req_str(args, "name")?;
+            let scope = parse_scope(&req_str(args, "scope")?)?;
+            let action = parse_action(&req_str(args, "action")?)?;
+            let direction = parse_direction(&arg_str(args, "direction").unwrap_or_else(|| "outbound".into()))?;
+            let priority = args
+                .get("priority")
+                .and_then(Value::as_i64)
+                .unwrap_or(50)
+                .clamp(1, 99) as i32;
+            let protocol = parse_protocol(&arg_str(args, "protocol").unwrap_or_else(|| "any".into()))?;
+            let target = arg_str(args, "target").unwrap_or_default();
+            let mut criteria = RuleMatch::default();
+            match scope {
+                RuleScope::App => {
+                    if target.is_empty() {
+                        return Err("target (app_id) is required for app scope".into());
+                    }
+                    criteria.app_id = Some(target);
+                }
+                RuleScope::Bundle => {
+                    if target.is_empty() {
+                        return Err("target (bundle_id) is required for bundle scope".into());
+                    }
+                    criteria.bundle_id = Some(target);
+                }
+                RuleScope::Domain => {
+                    if target.is_empty() {
+                        return Err("target (domain) is required for domain scope".into());
+                    }
+                    criteria.domain = Some(target.to_ascii_lowercase());
+                }
+                RuleScope::Ip => {
+                    if target.is_empty() {
+                        return Err("target (IP) is required for ip scope".into());
+                    }
+                    criteria.ip = Some(target);
+                }
+                RuleScope::Cidr => {
+                    if target.is_empty() {
+                        return Err("target (CIDR) is required for cidr scope".into());
+                    }
+                    criteria.cidr = Some(target);
+                }
+                RuleScope::Country => {
+                    let code = target.to_ascii_uppercase();
+                    if code.len() != 2 || !code.chars().all(|c| c.is_ascii_alphabetic()) {
+                        return Err("target must be a two-letter country code for country scope".into());
+                    }
+                    criteria.country = Some(code);
+                }
+                RuleScope::Port | RuleScope::ListeningPort => {
+                    let port = target
+                        .parse::<u16>()
+                        .map_err(|_| "target must be a port number between 1 and 65535".to_string())?;
+                    if port == 0 {
+                        return Err("target must be a port number between 1 and 65535".into());
+                    }
+                    criteria.port = Some(port);
+                    if scope == RuleScope::ListeningPort {
+                        criteria.localhost_only = args
+                            .get("localhost_only")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                    }
+                }
+                RuleScope::Global => {}
+            }
+            if protocol != Protocol::Any {
+                criteria.protocol = Some(protocol);
+            }
+            daemon_payload(IpcCommand::CreateRule {
+                name: rule_name,
+                priority,
+                scope,
+                action,
+                direction,
+                match_criteria: criteria,
+            })
+            .await
+        }
+        "ingall_connection_integrity" => {
+            let loc = tauri::async_runtime::spawn_blocking(collect_local_location)
+                .await
+                .map_err(|e| format!("Location lookup failed: {e}"))?;
+            Ok(match loc {
+                Some(l) => serde_json::to_value(l).map_err(|e| e.to_string())?,
+                None => Value::Null,
+            })
+        }
+        "ingall_scan_network" => {
+            let status = daemon_payload(IpcCommand::GetStatus).await?;
+            let flows = daemon_payload(IpcCommand::ListActiveFlows).await?;
+            let ports = daemon_payload(IpcCommand::ListPorts).await?;
+            let findings = daemon_payload(IpcCommand::RunThreatSweep).await?;
+            let posture = tauri::async_runtime::spawn_blocking(collect_local_location)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|l| serde_json::to_value(l).ok());
+            Ok(json!({
+                "status": status,
+                "active_flows": flows,
+                "listening_ports": ports,
+                "threat_sweep_findings": findings,
+                "connection_posture": posture
+            }))
+        }
+        other => Err(format!("Unknown tool: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_and_session_ids_are_unguessable_length_and_constant_time_eq_works() {
+        let a = random_token();
+        let b = random_token();
+        assert!(a.len() >= 40);
+        assert_ne!(a, b);
+        assert!(constant_time_eq(&a, &a));
+        assert!(!constant_time_eq(&a, &b));
+        assert!(random_session_id().len() >= 20);
+    }
+
+    #[test]
+    fn tool_definitions_include_core_read_write_and_scan_tools() {
+        let tools = tool_definitions();
+        let names: Vec<&str> = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        for expected in [
+            "ingall_get_status",
+            "ingall_list_rules",
+            "ingall_create_rule",
+            "ingall_connection_integrity",
+            "ingall_scan_network",
+        ] {
+            assert!(names.contains(&expected), "missing tool {expected}");
+        }
+        for tool in tools.as_array().unwrap() {
+            assert!(tool.get("inputSchema").is_some());
+            assert!(tool.get("description").is_some());
+        }
+    }
+
+    #[test]
+    fn rule_argument_parsers_validate_inputs() {
+        assert!(matches!(parse_scope("listening_port"), Ok(RuleScope::ListeningPort)));
+        assert!(parse_scope("nonsense").is_err());
+        assert!(matches!(parse_action("block"), Ok(RuleAction::Block)));
+        assert!(matches!(parse_direction("both"), Ok(Direction::Both)));
+        assert!(matches!(parse_protocol("udp"), Ok(Protocol::Udp)));
+    }
+}

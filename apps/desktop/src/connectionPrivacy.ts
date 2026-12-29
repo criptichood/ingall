@@ -19,6 +19,7 @@ export interface ConnectionAssessment {
   kind: ConnectionKind;
   kindLabel: string;
   kindDetail: string;
+  timezoneMismatch: boolean;
   signals: PrivacySignal[];
   warnings: string[];
 }
@@ -291,6 +292,7 @@ export function analyzeConnection(local: LocalLocation | null): ConnectionAssess
     kind,
     kindLabel,
     kindDetail,
+    timezoneMismatch,
     signals,
     warnings,
   };

@@ -128,6 +128,60 @@ export async function installProtection(): Promise<string> {
   return invoke<string>("install_protection");
 }
 
+/** Change the system timezone (macOS prompts for administrator approval). */
+export async function setSystemTimezone(timezone: string): Promise<string> {
+  return invoke<string>("set_system_timezone", { timezone });
+}
+
+export interface McpSession {
+  sessionId: string;
+  clientName: string;
+  clientVersion: string;
+  connectedAtMs: number;
+  lastSeenMs: number;
+  callCount: number;
+  suspended: boolean;
+  lastTool: string | null;
+}
+
+export interface McpAuditEntry {
+  tsMs: number;
+  sessionId: string | null;
+  clientName: string | null;
+  tool: string;
+  detail: string;
+  ok: boolean;
+}
+
+export interface McpStatus {
+  active: boolean;
+  endpoint: string | null;
+  token: string | null;
+  port: number | null;
+  enabledAtMs: number | null;
+  expiresAtMs: number | null;
+  remainingSecs: number | null;
+  durationSecs: number | null;
+  sessions: McpSession[];
+  audit: McpAuditEntry[];
+}
+
+export async function mcpStatus(): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_status");
+}
+
+export async function mcpEnable(durationSecs: number): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_enable", { durationSecs });
+}
+
+export async function mcpDisable(): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_disable");
+}
+
+export async function mcpSuspendSession(sessionId: string, suspended: boolean): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_suspend_session", { sessionId, suspended });
+}
+
 export async function lookupIps(ips: string[]): Promise<IpGeo[]> {
   try {
     return await invoke<IpGeo[]>("lookup_ips", { ips });
