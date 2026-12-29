@@ -70,6 +70,7 @@ where
 async fn send_daemon_command(command: IpcCommand) -> Result<IpcResponseEnvelope, String> {
     let mut stream = None;
     let mut socket_path = String::new();
+    let mut default_err: Option<String> = None;
     let mut last_err = String::from("no daemon socket candidates");
     for candidate in daemon_socket_candidates() {
         match UnixStream::connect(&candidate).await {
@@ -78,10 +79,17 @@ async fn send_daemon_command(command: IpcCommand) -> Result<IpcResponseEnvelope,
                 socket_path = candidate;
                 break;
             }
-            Err(e) => last_err = format!("Cannot connect to ingalld at {candidate}: {e}"),
+            Err(e) => {
+                let msg = format!("Cannot connect to ingalld at {candidate}: {e}");
+                if candidate == DEFAULT_SOCKET_PATH && default_err.is_none() {
+                    default_err = Some(msg.clone());
+                }
+                last_err = msg;
+            }
         }
     }
-    let stream = stream.ok_or(last_err)?;
+    // Report the primary (default) socket failure rather than the last fallback.
+    let stream = stream.ok_or_else(|| default_err.unwrap_or(last_err))?;
     match daemon_roundtrip(stream, command).await {
         Ok(resp) => Ok(resp),
         Err(e) => Err(format!("IPC error on {socket_path}: {e}")),
