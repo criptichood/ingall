@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ActiveFlow, AppIdentity, UsageHourly, formatBytes, revealPath } from "../api";
 import {
   Icon,
@@ -9,7 +9,6 @@ import {
   copyText,
   countryFlag,
   downloadTextFile,
-  formatShortTime,
   statusBadgeForApp,
 } from "../ui";
 
@@ -21,19 +20,6 @@ const RANGE_OPTIONS = [
 ];
 
 const shortDateFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
-const shortDateTimeFmt = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
-
-interface Bucket {
-  ts: number; // ms
-  down: number;
-  up: number;
-}
 
 export interface UsageAppRow {
   appId: string;
@@ -79,17 +65,12 @@ export function UsageView({
 }) {
   const [proto, setProto] = useState<"all" | "tcp" | "udp">("all");
   const [selectedApp, setSelectedApp] = useState<string | null>(null);
-  const [brush, setBrush] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
-  const [hoverTip, setHoverTip] = useState<{ x: number; text: string } | null>(null);
   const [expandApps, setExpandApps] = useState(false);
   const [expandHosts, setExpandHosts] = useState(false);
   const [menu, setMenu] = useState<UsageMenu | null>(null);
   const [detailApp, setDetailApp] = useState<UsageAppRow | null>(null);
-  const dragRef = useRef<{ handle: "start" | "end"; rect: DOMRect } | null>(null);
-  const timelineRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setBrush({ start: 0, end: 1 });
     setSelectedApp(null);
     setExpandApps(false);
     setExpandHosts(false);
@@ -174,46 +155,48 @@ export function UsageView({
   const totalDown = appRows.reduce((n, r) => n + r.down, 0);
   const totalUp = appRows.reduce((n, r) => n + r.up, 0);
 
-  /* ---- timeline buckets (bucket_ts is a UTC hour in seconds) ---- */
-  const buckets: Bucket[] = useMemo(() => {
-    const map = new Map<number, Bucket>();
-    for (const u of filtered) {
-      const ts = u.bucket_ts * 1000;
-      const cur = map.get(ts) || { ts, down: 0, up: 0 };
-      cur.down += u.bytes_in;
-      cur.up += u.bytes_out;
-      map.set(ts, cur);
-    }
-    return Array.from(map.values()).sort((a, b) => a.ts - b.ts);
-  }, [filtered]);
+  /* ---- selected range window ---- */
+  const nowMs = Date.now();
+  const windowLabel = `${shortDateFmt.format(nowMs - hours * 3600e3)} – ${shortDateFmt.format(nowMs)}`;
+  const share = 1;
 
-  const timeline = useMemo(() => {
-    const now = Date.now();
-    const rangeStart = now - hours * 3600e3;
-    if (!buckets.length) {
-      return { minTs: rangeStart, maxTs: now, span: now - rangeStart, share: 1 };
+  /* ---- per-app usage bars (top apps + Other bucket) ---- */
+  const BAR_LIMIT = 12;
+  const barRows = useMemo(() => {
+    const rows: Array<{
+      key: string;
+      appId: string | null;
+      name: string;
+      down: number;
+      up: number;
+      total: number;
+    }> = appRows
+      .filter((r) => r.total > 0)
+      .slice(0, BAR_LIMIT)
+      .map((r) => ({
+        key: r.appId,
+        appId: r.appId,
+        name: r.appName,
+        down: r.down,
+        up: r.up,
+        total: r.total,
+      }));
+    const rest = appRows.filter((r) => r.total > 0).slice(BAR_LIMIT);
+    if (rest.length) {
+      const down = rest.reduce((n, r) => n + r.down, 0);
+      const up = rest.reduce((n, r) => n + r.up, 0);
+      rows.push({
+        key: "__other",
+        appId: null,
+        name: `Other apps (${rest.length})`,
+        down,
+        up,
+        total: down + up,
+      });
     }
-    const minTs = Math.min(buckets[0].ts, rangeStart);
-    const maxTs = Math.max(buckets[buckets.length - 1].ts + 3600e3, now);
-    const span = Math.max(3600e3, maxTs - minTs);
-    const windowStart = minTs + brush.start * span;
-    const windowEnd = minTs + brush.end * span;
-    const total = buckets.reduce((n, b) => n + b.down + b.up, 0);
-    const inWindow = buckets.reduce((n, b) => {
-      const mid = b.ts + 1800e3;
-      return mid >= windowStart && mid <= windowEnd ? n + b.down + b.up : n;
-    }, 0);
-    const share = brush.start <= 0 && brush.end >= 1 ? 1 : total > 0 ? clamp(inWindow / total, 0.001, 1) : 1;
-    return { minTs, maxTs, span, share };
-  }, [buckets, brush, hours]);
-
-  const share = timeline.share;
-  const windowLabel =
-    brush.start <= 0 && brush.end >= 1
-      ? `${shortDateFmt.format(timeline.minTs)} – ${shortDateFmt.format(timeline.maxTs)}`
-      : `${shortDateTimeFmt.format(timeline.minTs + brush.start * timeline.span)} – ${shortDateTimeFmt.format(
-          timeline.minTs + brush.end * timeline.span,
-        )}`;
+    return rows;
+  }, [appRows]);
+  const maxBarTotal = Math.max(1, ...barRows.map((b) => b.total));
 
   /* ---- hosts from active flows ---- */
   const hosts = useMemo<UsageHostRow[]>(() => {
@@ -278,72 +261,6 @@ export function UsageView({
     return rows.sort((a, b) => b.bytes - a.bytes);
   }, [filtered]);
 
-  /* ---- timeline brush interactions ---- */
-  const updateBrush = (handle: "start" | "end", frac: number) => {
-    setBrush((prev) => {
-      if (handle === "start") return { start: clamp(Math.min(frac, prev.end - 0.04), 0, 1), end: prev.end };
-      return { start: prev.start, end: clamp(Math.max(frac, prev.start + 0.04), 0, 1) };
-    });
-  };
-
-  useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      const drag = dragRef.current;
-      if (!drag || !drag.rect.width) return;
-      updateBrush(drag.handle, clamp((e.clientX - drag.rect.left) / drag.rect.width, 0, 1));
-    };
-    const onUp = () => {
-      dragRef.current = null;
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    return () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-  }, []);
-
-  const onTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (!rect.width) return;
-    const frac = clamp((e.clientX - rect.left) / rect.width, 0, 1);
-    const nearStart = Math.abs(frac - brush.start) < 0.045;
-    const nearEnd = Math.abs(frac - brush.end) < 0.045;
-    let handle: "start" | "end";
-    if (nearStart && !nearEnd) {
-      handle = "start";
-    } else if (nearEnd && !nearStart) {
-      handle = "end";
-    } else if (!nearStart && !nearEnd) {
-      const s = clamp(frac - 0.1, 0, 0.8);
-      setBrush({ start: s, end: clamp(s + 0.2, 0.2, 1) });
-      handle = "end";
-    } else {
-      handle = frac < (brush.start + brush.end) / 2 ? "start" : "end";
-    }
-    dragRef.current = { handle, rect };
-    e.preventDefault();
-  };
-
-  const onTrackPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current) {
-      setHoverTip(null);
-      return;
-    }
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (!rect.width || !buckets.length) return;
-    const frac = clamp((e.clientX - rect.left) / rect.width, 0, 1);
-    const ts = timeline.minTs + frac * timeline.span;
-    let nearest = buckets[0];
-    for (const b of buckets) {
-      if (Math.abs(b.ts + 1800e3 - ts) < Math.abs(nearest.ts + 1800e3 - ts)) nearest = b;
-    }
-    setHoverTip({
-      x: clamp(e.clientX - rect.left, 60, rect.width - 60),
-      text: `${shortDateTimeFmt.format(nearest.ts)} · ${formatBytes(nearest.down + nearest.up)}`,
-    });
-  };
-
   /* ---- export ---- */
   const exportCsv = () => {
     const lines = ["app,total_bytes,download_bytes,upload_bytes,share_of_window"];
@@ -377,62 +294,6 @@ export function UsageView({
   const upText = formatBytes(upShown);
   const downParts = downText.split(" ");
   const upParts = upText.split(" ");
-
-  /* ---- timeline svg geometry ---- */
-  const W = 1000;
-  const H = 88;
-  const padT = 6;
-  const usable = H - padT - 2;
-  const maxBucket = Math.max(1, ...buckets.map((b) => b.down + b.up));
-  const xOf = (ts: number) => clamp(((ts - timeline.minTs) / timeline.span) * W, 0, W);
-  const ptsDown = buckets.map((b) => ({
-    x: xOf(b.ts),
-    y: padT + usable - (b.down / maxBucket) * usable,
-  }));
-  const ptsTop = buckets.map((b) => ({
-    x: xOf(b.ts),
-    y: padT + usable - ((b.down + b.up) / maxBucket) * usable,
-  }));
-
-  const pathSmooth = (pts: Array<{ x: number; y: number }>) => {
-    if (!pts.length) return "";
-    let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const xc = (pts[i].x + pts[i + 1].x) / 2;
-      const yc = (pts[i].y + pts[i + 1].y) / 2;
-      d += ` Q ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)} ${xc.toFixed(1)} ${yc.toFixed(1)}`;
-    }
-    const last = pts[pts.length - 1];
-    return `${d} L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
-  };
-  const pathSmoothReverse = (pts: Array<{ x: number; y: number }>) => {
-    if (!pts.length) return "";
-    const last = pts[pts.length - 1];
-    let d = ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
-    for (let i = pts.length - 1; i > 0; i--) {
-      const p = pts[i];
-      const prev = pts[i - 1];
-      d += ` Q ${p.x.toFixed(1)} ${p.y.toFixed(1)} ${((p.x + prev.x) / 2).toFixed(1)} ${(
-        (p.y + prev.y) / 2
-      ).toFixed(1)}`;
-    }
-    return `${d} L ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-  };
-
-  const downFill = ptsDown.length
-    ? `${pathSmooth(ptsDown)} L ${W} ${H} L 0 ${H} Z`
-    : "";
-  const upFill = ptsTop.length ? `${pathSmooth(ptsTop)}${pathSmoothReverse(ptsDown)} Z` : "";
-
-  const timelineLabels = Array.from({ length: 6 }, (_, i) => {
-    const frac = i / 5;
-    const ts = timeline.minTs + frac * timeline.span;
-    const text =
-      hours <= 48
-        ? formatShortTime(ts)
-        : shortDateFmt.format(ts);
-    return { frac, text };
-  });
 
   const selectedAppRow = selectedApp ? appRows.find((r) => r.appId === selectedApp) : null;
 
@@ -751,14 +612,12 @@ export function UsageView({
           </div>
         </section>
 
-        <section className="panel usage-timeline-panel">
+        <section className="panel usage-bars-panel">
           <div className="panel-head">
             <div>
-              <div className="panel-title">Usage over time</div>
+              <div className="panel-title">Usage by application</div>
               <div className="panel-sub">
-                {brush.start > 0 || brush.end < 1
-                  ? "Drag the handles to adjust the window · double-click to reset"
-                  : "Drag the handles to zoom the time window · double-click to reset"}
+                Download + upload per app · {windowLabel} · click a bar to filter hosts
               </div>
             </div>
             <div className="chart-legend chart-legend-inline">
@@ -772,73 +631,65 @@ export function UsageView({
               </span>
             </div>
           </div>
-          <div className="usage-timeline" ref={timelineRef}>
-            <div className="usage-timeline-chart">
-              <svg
-                viewBox={`0 0 ${W} ${H}`}
-                preserveAspectRatio="none"
-                role="img"
-                aria-label="Usage over time"
-              >
-                {[0.25, 0.5, 0.75].map((f) => (
-                  <line
-                    key={f}
-                    x1="0"
-                    y1={(padT + usable * f).toFixed(1)}
-                    x2={W}
-                    y2={(padT + usable * f).toFixed(1)}
-                    className="usage-timeline-grid"
-                  />
-                ))}
-                {downFill && <path d={downFill} fill="var(--accent)" fillOpacity="0.72" />}
-                {upFill && <path d={upFill} fill="var(--ok)" fillOpacity="0.86" />}
-                {ptsTop.length > 1 && (
-                  <path
-                    d={pathSmooth(ptsTop)}
-                    fill="none"
-                    stroke="var(--text-1)"
-                    strokeOpacity="0.35"
-                    strokeWidth="1.5"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                )}
-              </svg>
-              <div
-                className="usage-brush-track"
-                onPointerDown={onTrackPointerDown}
-                onPointerMove={onTrackPointerMove}
-                onPointerLeave={() => setHoverTip(null)}
-                onDoubleClick={() => setBrush({ start: 0, end: 1 })}
-              >
-                <div
-                  className="usage-brush"
-                  style={{
-                    left: `${(brush.start * 100).toFixed(2)}%`,
-                    width: `${((brush.end - brush.start) * 100).toFixed(2)}%`,
-                  }}
-                >
-                  <span className="usage-brush-handle" data-handle="start" title="Drag to zoom in" />
-                  <span className="usage-brush-handle" data-handle="end" title="Drag to zoom in" />
-                </div>
-                {hoverTip && (
-                  <div className="usage-brush-tip" style={{ left: hoverTip.x, transform: "translateX(-50%)" }}>
-                    {hoverTip.text}
-                  </div>
-                )}
-              </div>
+          {barRows.length > 0 ? (
+            <div className="usage-bars" aria-label="Usage by application">
+              {barRows.map((row) => {
+                const heightPct = Math.max(2, (row.total / maxBarTotal) * 100);
+                const downPct = row.total > 0 ? (row.down / row.total) * 100 : 0;
+                const upPct = 100 - downPct;
+                const isOther = row.appId === null;
+                const selected = !!row.appId && selectedApp === row.appId;
+                return (
+                  <button
+                    type="button"
+                    key={row.key}
+                    className={`usage-bar-col ${selected ? "is-selected" : ""}`}
+                    disabled={isOther}
+                    title={`${row.name} · ${formatBytes(row.total)} (↓ ${formatBytes(row.down)} · ↑ ${formatBytes(row.up)})`}
+                    aria-pressed={selected}
+                    onClick={() => row.appId && setSelectedApp(selected ? null : row.appId)}
+                  >
+                    <span className="usage-bar-tip">
+                      <strong>{row.name}</strong>
+                      <span className="mono">{formatBytes(row.total)}</span>
+                      <span className="usage-bar-tip-sub mono">
+                        ↓ {formatBytes(row.down)} · ↑ {formatBytes(row.up)}
+                      </span>
+                    </span>
+                    <span className="usage-bar-track">
+                      <span className="usage-bar-stack" style={{ height: `${heightPct.toFixed(1)}%` }}>
+                        {row.up > 0 && (
+                          <i
+                            className="usage-bar-seg is-up"
+                            style={{ height: `${(row.down > 0 ? upPct : 100).toFixed(1)}%` }}
+                          />
+                        )}
+                        {row.down > 0 && (
+                          <i
+                            className="usage-bar-seg is-down"
+                            style={{ height: `${(row.up > 0 ? downPct : 100).toFixed(1)}%` }}
+                          />
+                        )}
+                      </span>
+                    </span>
+                    <span className="usage-bar-label">
+                      {isOther ? (
+                        <span className="usage-bar-other" aria-hidden="true">
+                          <Icon name="grid" className="icon-sm" />
+                        </span>
+                      ) : (
+                        <AppIcon name={row.name} path={appIconPath(apps, row.appId!, row.name)} size="is-sm" />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
-            <div className="usage-timeline-labels">
-              {timelineLabels.map((l, i) => (
-                <span
-                  key={i}
-                  className="usage-timeline-label"
-                  style={{ left: `${(l.frac * 100).toFixed(2)}%` }}
-                >
-                  {l.text}
-                </span>
-              ))}
+          ) : (
+            <div className="usage-empty" style={{ padding: "28px 0" }}>
+              No usage recorded in this window yet.
             </div>
-          </div>
+          )}
         </section>
       </div>
 

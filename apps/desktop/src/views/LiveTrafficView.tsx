@@ -305,10 +305,9 @@ export function LiveTrafficView({
                 </div>
               </div>
             </div>
-            <div className="rank-list">
+            <div className="rank-list rank-list-scroll">
               {appRanking
                 .filter((a) => !q || a.name.toLowerCase().includes(q))
-                .slice(0, 8)
                 .map((a, idx) => {
                   const max = appRanking[0]?.total || 1;
                   return (
@@ -357,7 +356,7 @@ export function LiveTrafficView({
                 </div>
               </div>
             </div>
-            <div className="table-wrap table-wrap-flat">
+            <div className="table-wrap table-wrap-flat flow-stream-wrap">
               <table className="data-table data-table-compact">
                 <thead>
                   <tr>
@@ -369,7 +368,7 @@ export function LiveTrafficView({
                   </tr>
                 </thead>
                 <tbody>
-                  {searchedFlows.slice(0, 24).map((f) => {
+                  {searchedFlows.map((f) => {
                     const dest = f.dest_host || f.dest_ip;
                     return (
                       <tr key={f.flow_id}>
