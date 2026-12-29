@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AppIdentity, formatBytes, Rule, RuleAction } from "./api";
+import { AppIdentity, Rule, RuleAction } from "./api";
 import { COUNTRY_INDEX, flagForCode } from "./components/worldData";
 
 /* --------------------------------------------------------------------------
@@ -263,15 +263,20 @@ export function formatUptime(secs: number): string {
   return `${m} m ${s % 60} s`;
 }
 
-export function rateLabel(bytesPerSec: number): string {
-  return `${formatBytes(bytesPerSec)}/s`;
+/**
+ * Throughput readouts always use at least KB/s (never raw B/s): sub-kilobyte
+ * rates would otherwise flicker through rapidly changing byte counts while
+ * the network is nearly idle, which looks like the number is "spinning".
+ */
+export function rateLabel(bytesPerSec: number | null | undefined): string {
+  const n = Math.max(0, Number(bytesPerSec) || 0);
+  if (n >= 1048576) return `${(n / 1048576).toFixed(2)} MB/s`;
+  if (n >= 102400) return `${Math.round(n / 1024)} KB/s`;
+  return `${(n / 1024).toFixed(1)} KB/s`;
 }
 
 export function rateCompact(bytesPerSec: number | null | undefined): string {
-  const n = Number(bytesPerSec) || 0;
-  if (n >= 1048576) return `${(n / 1048576).toFixed(2)} MB/s`;
-  if (n >= 1024) return `${Math.round(n / 1024)} KB/s`;
-  return `${Math.round(n)} B/s`;
+  return rateLabel(bytesPerSec);
 }
 
 export function clamp(n: number, a: number, b: number): number {

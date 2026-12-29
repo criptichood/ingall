@@ -41,6 +41,12 @@ elif [[ -t 0 && -t 1 ]] && sudo -v 2>/dev/null; then
 fi
 PRIVILEGED=0
 [[ "${EUID:-$(id -u)}" -eq 0 || -n "${SUDO}" ]] && PRIVILEGED=1
+# Root background protection installed and we have no admin rights in this run:
+# update the app bundle only; the root daemon/socket must stay untouched.
+ROOT_PROTECTED=0
+if [[ "${PRIVILEGED}" -eq 0 && -f "/Library/LaunchDaemons/${LABEL}.plist" ]]; then
+  ROOT_PROTECTED=1
+fi
 
 
 pids_matching() {
@@ -50,23 +56,27 @@ pids_matching() {
 echo "==> Stopping running Ingall Firewall / ingalld"
 APP_PIDS="$(pids_matching "${APP_NAME}.app/Contents/MacOS/ingall-desktop-tauri")"
 [[ -n "${APP_PIDS}" ]] && kill ${APP_PIDS} 2>/dev/null || true
-launchctl bootout "gui/${UID_NUM}/${LABEL}" >/dev/null 2>&1 || true
-if [[ "${PRIVILEGED}" -eq 1 ]]; then
-  ${SUDO} launchctl bootout "system/${LABEL}" >/dev/null 2>&1 || true
+if [[ "${ROOT_PROTECTED}" -eq 1 ]]; then
+  echo "    root background daemon left running (protection stays active)"
+else
+  launchctl bootout "gui/${UID_NUM}/${LABEL}" >/dev/null 2>&1 || true
+  if [[ "${PRIVILEGED}" -eq 1 ]]; then
+    ${SUDO} launchctl bootout "system/${LABEL}" >/dev/null 2>&1 || true
+  fi
+  DAEMON_PIDS="$(ps -axo pid=,command= | awk '{
+    cmd = substr($0, index($0, $2));
+    if (cmd ~ /(^|\/)ingalld( |$)/) print $1;
+  }')"
+  for pid in ${DAEMON_PIDS}; do
+    kill "${pid}" 2>/dev/null || true
+    if [[ "${PRIVILEGED}" -eq 1 ]]; then ${SUDO} kill "${pid}" 2>/dev/null || true; fi
+  done
+  for _ in $(seq 1 25); do
+    [[ -z "$(pids_matching "/ingalld ")" ]] && break
+    sleep 0.1
+  done
+  rm -f "${SOCKET_PATH}" 2>/dev/null || true
 fi
-DAEMON_PIDS="$(ps -axo pid=,command= | awk '{
-  cmd = substr($0, index($0, $2));
-  if (cmd ~ /(^|\/)ingalld( |$)/) print $1;
-}')"
-for pid in ${DAEMON_PIDS}; do
-  kill "${pid}" 2>/dev/null || true
-  if [[ "${PRIVILEGED}" -eq 1 ]]; then ${SUDO} kill "${pid}" 2>/dev/null || true; fi
-done
-for _ in $(seq 1 25); do
-  [[ -z "$(pids_matching "/ingalld ")" ]] && break
-  sleep 0.1
-done
-rm -f "${SOCKET_PATH}"
 
 echo "==> Installing ${APP_DST}"
 rm -rf "${APP_DST}"
@@ -75,7 +85,7 @@ ditto "${APP_SRC}" "${APP_DST}"
 # If the privileged (enforcing) daemon is already installed, an unprivileged
 # run updates the app only and never replaces the root daemon with the
 # observe-only user LaunchAgent.
-if [[ "${PRIVILEGED}" -eq 0 && -f "/Library/LaunchDaemons/${LABEL}.plist" ]]; then
+if [[ "${ROOT_PROTECTED}" -eq 1 ]]; then
   echo
   echo "App updated: ${APP_DST}"
   echo "NOTE: root background protection is already installed; the root daemon was left untouched."
