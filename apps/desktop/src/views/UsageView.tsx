@@ -9,7 +9,9 @@ import {
   copyText,
   countryFlag,
   downloadTextFile,
+  fetchAppIconPalette,
   statusBadgeForApp,
+  type IconPalette,
 } from "../ui";
 
 const RANGE_OPTIONS = [
@@ -95,6 +97,7 @@ export function UsageView({
   const [menu, setMenu] = useState<UsageMenu | null>(null);
   const [detailApp, setDetailApp] = useState<UsageAppRow | null>(null);
   const [paletteId, setPaletteId] = useState<string>(() => loadPaletteId());
+  const [appPalettes, setAppPalettes] = useState<Record<string, IconPalette | null>>({});
   const palette = PALETTES.find((p) => p.id === paletteId) ?? PALETTES[0];
 
   useEffect(() => {
@@ -233,6 +236,36 @@ export function UsageView({
   }, [appRows]);
   const maxBarTotal = Math.max(1, ...barRows.map((b) => b.total));
 
+  // Derive per-app chart colors from each app's real icon.
+  const iconPalettePaths = useMemo(() => {
+    const paths = new Set<string>();
+    const add = (appId: string | null | undefined, appName: string | null | undefined) => {
+      const p = appIconPath(apps, appId, appName);
+      if (p) paths.add(p);
+    };
+    appRows.slice(0, 13).forEach((r) => add(r.appId, r.appName));
+    (expandApps ? appRows : appRows.slice(0, 8)).forEach((r) => add(r.appId, r.appName));
+    return Array.from(paths).sort();
+  }, [appRows, apps, expandApps]);
+
+  useEffect(() => {
+    let alive = true;
+    iconPalettePaths.forEach((path) => {
+      void fetchAppIconPalette(path).then((pal) => {
+        if (!alive || !pal) return;
+        setAppPalettes((prev) => (prev[path] === pal ? prev : { ...prev, [path]: pal }));
+      });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [iconPalettePaths]);
+
+  const paletteFor = (appId: string | null | undefined, appName: string): IconPalette | null => {
+    const path = appIconPath(apps, appId, appName);
+    return path ? appPalettes[path] ?? null : null;
+  };
+
   /* ---- hosts from active flows ---- */
   const hosts = useMemo<UsageHostRow[]>(() => {
     const byApp = selectedApp ? appRows.find((r) => r.appId === selectedApp) : null;
@@ -348,7 +381,12 @@ export function UsageView({
             </p>
           </div>
           <div className="page-actions">
-            <div className="palette-picker" role="group" aria-label="Chart color palette">
+            <div
+              className="palette-picker"
+              role="group"
+              aria-label="Totals chart color palette"
+              title="Colors for totals (app bars follow each app icon)"
+            >
               {PALETTES.map((p) => (
                 <button
                   key={p.id}
@@ -493,62 +531,65 @@ export function UsageView({
                 <span className="usage-col-meta">{appRows.length}</span>
               </div>
               <div className="usage-col-body usage-list-body">
-                {(expandApps ? appRows : appRows.slice(0, 8)).map((r) => (
-                  <button
-                    key={r.appId}
-                    className={`usage-item ${selectedApp === r.appId ? "is-selected" : ""}`}
-                    aria-pressed={selectedApp === r.appId}
-                    title={`Filter hosts for ${r.appName} · right-click for details`}
-                    onClick={() => setSelectedApp(selectedApp === r.appId ? null : r.appId)}
-                    onContextMenu={(e) => openAppMenu(e, r)}
-                  >
-                    <AppIcon name={r.appName} path={appIconPath(apps, r.appId, r.appName)} size="is-sm" />
-                    <span className="usage-item-main">
-                      <span className="usage-item-top">
-                        <span className="usage-item-name">{r.appName}</span>
-                        <span className="usage-item-val">{formatBytes(r.total * share)}</span>
-                      </span>
-                      <span className="usage-item-bar">
-                        <i
-                          style={{
-                            width: `${clamp((r.total / maxApp) * 100, 3, 100)}%`,
-                            background: "var(--u-down)",
-                          }}
-                        />
-                      </span>
-                    </span>
-                  </button>
-                ))}
-                {appRows.length > 8 && (
-                  <button
-                    type="button"
-                    className="usage-item usage-item-more"
-                    aria-expanded={expandApps}
-                    title={expandApps ? "Collapse the app list" : "Show all apps in this column"}
-                    onClick={() => setExpandApps((v) => !v)}
-                  >
-                    <span className="usage-more-icon">
-                      <Icon name={expandApps ? "chevron-down" : "grid"} className="icon-sm" />
-                    </span>
-                    <span className="usage-item-main">
-                      <span className="usage-item-top">
-                        <span className="usage-item-name">
-                          {expandApps ? "Show fewer apps" : `Show all ${appRows.length} apps`}
+                {(expandApps ? appRows : appRows.slice(0, 8)).map((r) => {
+                  const iconPal = paletteFor(r.appId, r.appName);
+                  return (
+                    <button
+                      key={r.appId}
+                      className={`usage-item ${selectedApp === r.appId ? "is-selected" : ""}`}
+                      aria-pressed={selectedApp === r.appId}
+                      title={`Filter hosts for ${r.appName} · right-click for details`}
+                      onClick={() => setSelectedApp(selectedApp === r.appId ? null : r.appId)}
+                      onContextMenu={(e) => openAppMenu(e, r)}
+                    >
+                      <AppIcon name={r.appName} path={appIconPath(apps, r.appId, r.appName)} size="is-sm" />
+                      <span className="usage-item-main">
+                        <span className="usage-item-top">
+                          <span className="usage-item-name">{r.appName}</span>
+                          <span className="usage-item-val">{formatBytes(r.total * share)}</span>
                         </span>
-                        <span className="usage-item-val">
-                          {expandApps
-                            ? `${appRows.length} apps`
-                            : formatBytes(appRows.slice(8).reduce((n, r) => n + r.total, 0) * share)}
+                        <span className="usage-item-bar">
+                          <i
+                            style={{
+                              width: `${clamp((r.total / maxApp) * 100, 3, 100)}%`,
+                              background: iconPal ? iconPal.base : "var(--u-down)",
+                            }}
+                          />
                         </span>
                       </span>
-                      {!expandApps && (
-                        <span className="usage-item-sub">+{appRows.length - 8} more apps</span>
-                      )}
-                    </span>
-                  </button>
-                )}
+                    </button>
+                  );
+                })}
                 {appRows.length === 0 && <div className="usage-empty">No usage recorded in this window yet.</div>}
               </div>
+              {appRows.length > 8 && (
+                <button
+                  type="button"
+                  className="usage-item usage-item-more usage-col-footer"
+                  aria-expanded={expandApps}
+                  title={expandApps ? "Collapse the app list" : "Show all apps in this column"}
+                  onClick={() => setExpandApps((v) => !v)}
+                >
+                  <span className="usage-more-icon">
+                    <Icon name={expandApps ? "chevron-down" : "grid"} className="icon-sm" />
+                  </span>
+                  <span className="usage-item-main">
+                    <span className="usage-item-top">
+                      <span className="usage-item-name">
+                        {expandApps ? "Show fewer apps" : `Show all ${appRows.length} apps`}
+                      </span>
+                      <span className="usage-item-val">
+                        {expandApps
+                          ? `${appRows.length} apps`
+                          : formatBytes(appRows.slice(8).reduce((n, r) => n + r.total, 0) * share)}
+                      </span>
+                    </span>
+                    {!expandApps && (
+                      <span className="usage-item-sub">+{appRows.length - 8} more apps</span>
+                    )}
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* ---- Hosts ---- */}
@@ -591,34 +632,6 @@ export function UsageView({
                     </span>
                   </div>
                 ))}
-                {hosts.length > 8 && (
-                  <button
-                    type="button"
-                    className="usage-item usage-item-more"
-                    aria-expanded={expandHosts}
-                    title={expandHosts ? "Collapse the host list" : "Show all hosts in this column"}
-                    onClick={() => setExpandHosts((v) => !v)}
-                  >
-                    <span className="usage-more-icon">
-                      <Icon name={expandHosts ? "chevron-down" : "grid"} className="icon-sm" />
-                    </span>
-                    <span className="usage-item-main">
-                      <span className="usage-item-top">
-                        <span className="usage-item-name">
-                          {expandHosts ? "Show fewer hosts" : `Show all ${hosts.length} hosts`}
-                        </span>
-                        <span className="usage-item-val">
-                          {expandHosts
-                            ? `${hosts.length} hosts`
-                            : formatBytes(hosts.slice(8).reduce((n, h) => n + h.bytes, 0))}
-                        </span>
-                      </span>
-                      {!expandHosts && (
-                        <span className="usage-item-sub">+{hosts.length - 8} more hosts</span>
-                      )}
-                    </span>
-                  </button>
-                )}
                 {hosts.length === 0 && (
                   <div className="usage-empty">
                     {selectedAppRow
@@ -627,6 +640,34 @@ export function UsageView({
                   </div>
                 )}
               </div>
+              {hosts.length > 8 && (
+                <button
+                  type="button"
+                  className="usage-item usage-item-more usage-col-footer"
+                  aria-expanded={expandHosts}
+                  title={expandHosts ? "Collapse the host list" : "Show all hosts in this column"}
+                  onClick={() => setExpandHosts((v) => !v)}
+                >
+                  <span className="usage-more-icon">
+                    <Icon name={expandHosts ? "chevron-down" : "grid"} className="icon-sm" />
+                  </span>
+                  <span className="usage-item-main">
+                    <span className="usage-item-top">
+                      <span className="usage-item-name">
+                        {expandHosts ? "Show fewer hosts" : `Show all ${hosts.length} hosts`}
+                      </span>
+                      <span className="usage-item-val">
+                        {expandHosts
+                          ? `${hosts.length} hosts`
+                          : formatBytes(hosts.slice(8).reduce((n, h) => n + h.bytes, 0))}
+                      </span>
+                    </span>
+                    {!expandHosts && (
+                      <span className="usage-item-sub">+{hosts.length - 8} more hosts</span>
+                    )}
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* ---- Traffic type ---- */}
@@ -677,15 +718,9 @@ export function UsageView({
                 Download + upload per app · {windowLabel} · click a bar to filter hosts
               </div>
             </div>
-            <div className="chart-legend chart-legend-inline">
-              <span className="legend-item">
-                <i className="legend-swatch" style={{ background: "var(--u-down)" }} />
-                Download
-              </span>
-              <span className="legend-item">
-                <i className="legend-swatch" style={{ background: "var(--u-up)" }} />
-                Upload
-              </span>
+            <div className="usage-color-note">
+              <span>Bar color = app icon color</span>
+              <span>dark = download · light = upload</span>
             </div>
           </div>
           {barRows.length > 0 ? (
@@ -696,11 +731,20 @@ export function UsageView({
                 const upPct = 100 - downPct;
                 const isOther = row.appId === null;
                 const selected = !!row.appId && selectedApp === row.appId;
+                const iconPal = row.appId ? paletteFor(row.appId, row.name) : null;
                 return (
                   <button
                     type="button"
                     key={row.key}
                     className={`usage-bar-col ${selected ? "is-selected" : ""}`}
+                    style={
+                      iconPal
+                        ? ({
+                            "--u-down": iconPal.base,
+                            "--u-up": iconPal.light,
+                          } as React.CSSProperties)
+                        : undefined
+                    }
                     disabled={isOther}
                     title={`${row.name} · ${formatBytes(row.total)} (↓ ${formatBytes(row.down)} · ↑ ${formatBytes(row.up)})`}
                     aria-pressed={selected}

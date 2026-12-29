@@ -143,6 +143,153 @@ export function useAppIcon(path: string | null | undefined): string | null {
   return src;
 }
 
+/* --------------------------------------------------------------------------
+   App icon color extraction: derive a bar-chart palette from the dominant
+   chromatic hue of each app's icon, so charts inherit the app's own color.
+   -------------------------------------------------------------------------- */
+export interface IconPalette {
+  /** Primary color sampled from the icon (downloads). */
+  base: string;
+  /** Lighter companion of the same hue (uploads). */
+  light: string;
+}
+
+const appIconPaletteCache = new Map<string, IconPalette | null>();
+const appIconPaletteInflight = new Map<string, Promise<IconPalette | null>>();
+
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l * 100];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h: number;
+  if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+  else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+  else h = ((rn - gn) / d + 4) / 6;
+  return [h * 360, s * 100, l * 100];
+}
+
+function hslColor(h: number, s: number, l: number): string {
+  return `hsl(${Math.round((h + 360) % 360)}, ${Math.round(s)}%, ${Math.round(l)}%)`;
+}
+
+/** Extract a readable primary/light pair from an icon image data URL. */
+export function extractIconPalette(src: string): Promise<IconPalette | null> {
+  return new Promise((resolve) => {
+    if (typeof document === "undefined") {
+      resolve(null);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 32;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, size, size);
+        const data = ctx.getImageData(0, 0, size, size).data;
+        // 24 hue buckets (15 degrees each), weighted by chroma so neutral
+        // white/black/gray parts of an icon do not swamp its accent color.
+        const bins = Array.from({ length: 24 }, () => ({ w: 0, r: 0, g: 0, b: 0 }));
+        let total = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a < 140) continue;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          const c = max - min;
+          if (c < 18 || max < 28) continue;
+          let h: number;
+          if (max === r) h = ((g - b) / c) % 6;
+          else if (max === g) h = (b - r) / c + 2;
+          else h = (r - g) / c + 4;
+          h = (h * 60 + 360) % 360;
+          const bin = Math.min(23, Math.floor(h / 15));
+          const w = c * (a / 255);
+          const e = bins[bin];
+          e.w += w;
+          e.r += r * w;
+          e.g += g * w;
+          e.b += b * w;
+          total += w;
+        }
+        if (total <= 0) {
+          resolve(null);
+          return;
+        }
+        // Smooth over neighbouring hue bins so multi-tone icons pick the
+        // centroid of their dominant color region rather than a noisy pixel.
+        let best = 0;
+        let bestW = -1;
+        for (let i = 0; i < 24; i++) {
+          const w = bins[i].w + 0.5 * (bins[(i + 23) % 24].w + bins[(i + 1) % 24].w);
+          if (w > bestW) {
+            bestW = w;
+            best = i;
+          }
+        }
+        const e = bins[best];
+        if (e.w <= 0) {
+          resolve(null);
+          return;
+        }
+        const [h, sRaw, lRaw] = rgbToHsl(e.r / e.w, e.g / e.w, e.b / e.w);
+        const s = Math.min(88, Math.max(52, sRaw));
+        const l = Math.min(66, Math.max(48, lRaw < 38 ? 58 : lRaw));
+        const base = hslColor(h, s, l);
+        const light = hslColor(h + 12, Math.min(86, Math.max(46, s - 4)), Math.min(76, l + 16));
+        resolve({ base, light });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+export function cachedAppIconPalette(path: string | null | undefined): IconPalette | null {
+  if (!path) return null;
+  return appIconPaletteCache.get(path) ?? null;
+}
+
+export function fetchAppIconPalette(path: string | null | undefined): Promise<IconPalette | null> {
+  if (!path) return Promise.resolve(null);
+  if (appIconPaletteCache.has(path)) return Promise.resolve(appIconPaletteCache.get(path) ?? null);
+  let pending = appIconPaletteInflight.get(path);
+  if (!pending) {
+    pending = fetchAppIcon(path)
+      .then(async (src) => {
+        const pal = src ? await extractIconPalette(src) : null;
+        appIconPaletteCache.set(path, pal);
+        return pal;
+      })
+      .catch(() => {
+        appIconPaletteCache.set(path, null);
+        return null;
+      })
+      .finally(() => {
+        appIconPaletteInflight.delete(path);
+      });
+    appIconPaletteInflight.set(path, pending);
+  }
+  return pending;
+}
+
 /** Best known executable path for an app, given the daemon's app list. */
 export function appIconPath(
   apps: AppIdentity[],
