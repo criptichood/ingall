@@ -50,39 +50,39 @@ export function DocsView({ status }: { status: DaemonStatus | null }) {
                 <h2>Ingall at a glance</h2>
                 <p className="docs-lead">
                   Ingall is a host application firewall: it decides, per application and per connection, whether
-                  traffic is allowed, blocked, or needs your approval — and it explains every decision.
+                  traffic is allowed, blocked, or needs your approval, and it explains every decision.
                 </p>
                 <h3>What you can do</h3>
                 <ul>
                   <li>
-                    <strong>Applications</strong> — allow or isolate any app; isolation covers helpers and child
+                    <strong>Applications</strong>: allow or isolate any app; isolation covers helpers and child
                     processes.
                   </li>
                   <li>
-                    <strong>Rules</strong> — block or allow apps, domains, IPs, CIDRs, countries, and listening ports
+                    <strong>Rules</strong>: block or allow apps, domains, IPs, CIDRs, countries, and listening ports
                     with explicit priority.
                   </li>
                   <li>
-                    <strong>Live traffic</strong> — watch one stacked bandwidth waveform with app icons pinned to each
+                    <strong>Live traffic</strong>: watch one stacked bandwidth waveform with app icons pinned to each
                     app&apos;s share of the active flow, plus flow metadata as it happens. No content is captured.
                   </li>
                   <li>
-                    <strong>Data usage</strong> — break usage down by app, host, and traffic type, and zoom into any
+                    <strong>Data usage</strong>: break usage down by app, host, and traffic type, and zoom into any
                     period on the timeline.
                   </li>
                   <li>
-                    <strong>Destinations</strong> — see where traffic goes on a map, and block or unblock a country in
+                    <strong>Destinations</strong>: see where traffic goes on a map, and block or unblock a country in
                     one click.
                   </li>
                   <li>
-                    <strong>Open ports</strong> — find services reachable from the LAN and restrict them to localhost.
+                    <strong>Open ports</strong>: find services reachable from the LAN and restrict them to localhost.
                   </li>
                   <li>
-                    <strong>Threat sweep</strong> — catch exposure, signature mismatches, beacons, and bypass patterns
+                    <strong>Threat sweep</strong>: catch exposure, signature mismatches, beacons, and bypass patterns
                     deterministically.
                   </li>
                   <li>
-                    <strong>Blocked alerts</strong> — understand every drop, and jump to the rule that caused it.
+                    <strong>Blocked alerts</strong>: understand every drop, and jump to the rule that caused it.
                   </li>
                 </ul>
                 <h3>What Ingall is not</h3>
@@ -105,49 +105,49 @@ export function DocsView({ status }: { status: DaemonStatus | null }) {
                   <div className="pipeline-step">
                     <span className="pipeline-num">1</span>
                     <div>
-                      <strong>Panic killswitch</strong> — terminal block for non-exempt traffic. Loopback IPC and
+                      <strong>Panic killswitch</strong>: terminal block for non-exempt traffic. Loopback IPC and
                       DHCP/NDP can stay exempt.
                     </div>
                   </div>
                   <div className="pipeline-step">
                     <span className="pipeline-num">2</span>
                     <div>
-                      <strong>App / bundle isolation</strong> — denies the app, its helpers, and child processes.
+                      <strong>App / bundle isolation</strong>: denies the app, its helpers, and child processes.
                       Explicit admin exceptions are shown in the UI.
                     </div>
                   </div>
                   <div className="pipeline-step">
                     <span className="pipeline-num">3</span>
                     <div>
-                      <strong>Inbound listening-port rules</strong> — <code>localhost_only</code> or block inbound
+                      <strong>Inbound listening-port rules</strong>: <code>localhost_only</code> or block inbound
                       connections for a port.
                     </div>
                   </div>
                   <div className="pipeline-step">
                     <span className="pipeline-num">4</span>
                     <div>
-                      <strong>Geo / CIDR blocks</strong> — directional, applied to IPv4 and IPv6. GeoIP is
+                      <strong>Geo / CIDR blocks</strong>: directional, applied to IPv4 and IPv6. GeoIP is
                       best-effort; IP rules are the primitive.
                     </div>
                   </div>
                   <div className="pipeline-step">
                     <span className="pipeline-num">5</span>
                     <div>
-                      <strong>Ordered custom rules</strong> — sorted by priority, then ID. At equal priority, an
+                      <strong>Ordered custom rules</strong>: sorted by priority, then ID. At equal priority, an
                       explicit block beats an allow. First match is terminal.
                     </div>
                   </div>
                   <div className="pipeline-step">
                     <span className="pipeline-num">6</span>
                     <div>
-                      <strong>Default action</strong> — allow, block, or ask. Unanswered asks resolve to block after
+                      <strong>Default action</strong>: allow, block, or ask. Unanswered asks resolve to block after
                       the timeout.
                     </div>
                   </div>
                   <div className="pipeline-step">
                     <span className="pipeline-num">7</span>
                     <div>
-                      <strong>Journal &amp; explanation</strong> — every change and decision is recorded so the UI can
+                      <strong>Journal &amp; explanation</strong>: every change and decision is recorded so the UI can
                       explain why something was allowed or dropped.
                     </div>
                   </div>
@@ -155,14 +155,14 @@ export function DocsView({ status }: { status: DaemonStatus | null }) {
                 <h3>Platform backends</h3>
                 <ul>
                   <li>
-                    <strong>macOS</strong> — <code>NEFilterDataProvider</code> System Extension plus the privileged{" "}
+                    <strong>macOS</strong>: <code>NEFilterDataProvider</code> System Extension plus the privileged{" "}
                     <code>ingalld</code> daemon.
                   </li>
                   <li>
-                    <strong>Linux</strong> — eBPF (<code>aya</code>) cgroup / socket hooks with a root daemon.
+                    <strong>Linux</strong>: eBPF (<code>aya</code>) cgroup / socket hooks with a root daemon.
                   </li>
                   <li>
-                    <strong>Windows</strong> — user-mode WFP / Windows Firewall APIs (Stage A), WFP callout driver
+                    <strong>Windows</strong>: user-mode WFP / Windows Firewall APIs (Stage A), WFP callout driver
                     (Stage B).
                   </li>
                 </ul>
@@ -187,38 +187,38 @@ export function DocsView({ status }: { status: DaemonStatus | null }) {
                   <div className="pipeline-step">
                     <span className="pipeline-num">1</span>
                     <div>
-                      <strong>Panic killswitch</strong> — blocks everything except documented exemptions.
+                      <strong>Panic killswitch</strong>: blocks everything except documented exemptions.
                     </div>
                   </div>
                   <div className="pipeline-step">
                     <span className="pipeline-num">2</span>
                     <div>
-                      <strong>App isolation</strong> — beats any allow rule for that app and its helpers.
+                      <strong>App isolation</strong>: beats any allow rule for that app and its helpers.
                     </div>
                   </div>
                   <div className="pipeline-step">
                     <span className="pipeline-num">3</span>
                     <div>
-                      <strong>Listening-port rules</strong> — e.g. <code>port 5173 → localhost only</code>.
+                      <strong>Listening-port rules</strong>: e.g. <code>port 5173 → localhost only</code>.
                     </div>
                   </div>
                   <div className="pipeline-step">
                     <span className="pipeline-num">4</span>
                     <div>
-                      <strong>Geo / CIDR</strong> — e.g. <code>RU outbound → block</code>.
+                      <strong>Geo / CIDR</strong>: e.g. <code>RU outbound → block</code>.
                     </div>
                   </div>
                   <div className="pipeline-step">
                     <span className="pipeline-num">5</span>
                     <div>
-                      <strong>Custom rules by priority</strong> — e.g. <code>*.telemetry.adobe.com → block</code> at
+                      <strong>Custom rules by priority</strong>: e.g. <code>*.telemetry.adobe.com → block</code> at
                       priority 20 runs before <code>Allow Spotify</code> at priority 40.
                     </div>
                   </div>
                   <div className="pipeline-step">
                     <span className="pipeline-num">6</span>
                     <div>
-                      <strong>Default policy</strong> — configured in Settings; unanswered asks resolve to block.
+                      <strong>Default policy</strong>: configured in Settings; unanswered asks resolve to block.
                     </div>
                   </div>
                 </div>
@@ -276,7 +276,7 @@ export function DocsView({ status }: { status: DaemonStatus | null }) {
                 <h2>Privacy &amp; data</h2>
                 <p className="docs-lead">
                   Everything Ingall knows is stored locally in SQLite on this machine. Traffic history is metadata
-                  only — app, destination, IP, port, protocol, byte counts, and timestamps.
+                  only: app, destination, IP, port, protocol, byte counts, and timestamps.
                 </p>
                 <ul>
                   <li>
@@ -348,8 +348,8 @@ export function DocsView({ status }: { status: DaemonStatus | null }) {
                     <kbd>⌥ T</kbd>
                   </div>
                   <div className="shortcut-row">
-                    <span>Go to a view (1–9)</span>
-                    <kbd>⌘ 1–9</kbd>
+                    <span>Go to a view (1-9)</span>
+                    <kbd>⌘ 1-9</kbd>
                   </div>
                 </div>
               </>

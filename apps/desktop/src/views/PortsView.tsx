@@ -196,7 +196,7 @@ export function PortsView({
                             </button>
                           ) : (
                             <span className="muted" style={{ fontSize: 11 }}>
-                              —
+                              n/a
                             </span>
                           )}
                         </td>

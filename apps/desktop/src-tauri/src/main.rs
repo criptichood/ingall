@@ -332,8 +332,9 @@ fn render_workspace_icon(_bundle_path: &str) -> Option<String> {
 }
 
 /* --------------------------------------------------------------------------
-   Local machine location: approximate coordinates from the system time zone
-   using the OS tzdata table (/usr/share/zoneinfo/zone.tab). Fully offline.
+   Local machine location: detect the public egress IP (so VPN / network changes
+   move the "This device" marker) via HTTPS lookup, then fall back to the system
+   time zone when offline. Source is reported to the UI.
    -------------------------------------------------------------------------- */
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -343,6 +344,8 @@ struct LocalLocation {
     country_code: Option<String>,
     timezone: String,
     city: Option<String>,
+    egress_ip: Option<String>,
+    source: Option<String>,
 }
 
 fn parse_tab_coords(input: &str) -> Option<(f64, f64)> {
@@ -369,13 +372,21 @@ fn parse_tab_coords(input: &str) -> Option<(f64, f64)> {
     ))
 }
 
-fn local_location() -> Option<LocalLocation> {
+fn system_timezone() -> Option<String> {
     let target = std::fs::read_link("/etc/localtime").ok()?;
     let full = target.to_string_lossy();
     let timezone = full.split("zoneinfo/").nth(1)?.trim().to_string();
     if timezone.is_empty() {
-        return None;
+        None
+    } else {
+        Some(timezone)
     }
+}
+
+/// Offline approximation from the OS time zone. Used when the network lookup
+/// fails, and as the base source for timezone/city display.
+fn local_location() -> Option<LocalLocation> {
+    let timezone = system_timezone()?;
     let tab = std::fs::read_to_string("/usr/share/zoneinfo/zone.tab")
         .or_else(|_| std::fs::read_to_string("/usr/share/zoneinfo/zone1970.tab"))
         .ok()?;
@@ -404,15 +415,130 @@ fn local_location() -> Option<LocalLocation> {
                 },
                 timezone,
                 city,
+                egress_ip: None,
+                source: Some("system_timezone".to_string()),
             });
         }
     }
     None
 }
 
+fn fetch_public_json(url: &str) -> Option<serde_json::Value> {
+    let out = std::process::Command::new("curl")
+        .args([
+            "-fsS",
+            "-L",
+            "--max-time",
+            "3",
+            "--connect-timeout",
+            "2",
+            "-H",
+            "Accept: application/json",
+            "-A",
+            "IngallFirewall/0.1",
+            url,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return None;
+    }
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+/// Parse the common fields exposed by public IP geolocation services
+/// (ipwho.is, ipinfo.io, ipapi.co).
+fn parse_egress_json(v: &serde_json::Value) -> Option<LocalLocation> {
+    if v.get("success").and_then(|s| s.as_bool()) == Some(false) {
+        return None;
+    }
+    let mut lat = v
+        .get("latitude")
+        .and_then(|x| x.as_f64())
+        .or_else(|| v.get("lat").and_then(|x| x.as_f64()));
+    let mut lon = v
+        .get("longitude")
+        .and_then(|x| x.as_f64())
+        .or_else(|| v.get("lon").and_then(|x| x.as_f64()));
+    if lat.is_none() || lon.is_none() {
+        if let Some(loc) = v.get("loc").and_then(|x| x.as_str()) {
+            if let Some((a, b)) = loc.split_once(',') {
+                lat = a.trim().parse::<f64>().ok();
+                lon = b.trim().parse::<f64>().ok();
+            }
+        }
+    }
+    let lat = lat?;
+    let lon = lon?;
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) || !lat.is_finite() || !lon.is_finite() {
+        return None;
+    }
+    let egress_ip = v
+        .get("ip")
+        .and_then(|x| x.as_str())
+        .and_then(|s| s.trim().parse::<std::net::IpAddr>().ok())
+        .map(|ip| ip.to_string());
+    let city = v
+        .get("city")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let country_code = v
+        .get("country_code")
+        .and_then(|x| x.as_str())
+        .or_else(|| v.get("country").and_then(|x| x.as_str()))
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| s.len() == 2);
+    let timezone = v
+        .get("timezone")
+        .and_then(|t| t.get("id").and_then(|x| x.as_str()).or_else(|| t.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(system_timezone)
+        .unwrap_or_else(|| "UTC".to_string());
+    Some(LocalLocation {
+        lat,
+        lon,
+        country_code,
+        timezone,
+        city,
+        egress_ip,
+        source: Some("network".to_string()),
+    })
+}
+
+fn network_local_location() -> Option<LocalLocation> {
+    // Query providers in parallel and take the first successful answer, so an
+    // offline or filtered network falls back to the system timezone quickly.
+    let (tx, rx) = std::sync::mpsc::channel();
+    for url in [
+        "https://ipwho.is/",
+        "https://ipinfo.io/json",
+        "https://ipapi.co/json/",
+    ] {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            if let Some(v) = fetch_public_json(url) {
+                if let Some(loc) = parse_egress_json(&v) {
+                    let _ = tx.send(loc);
+                }
+            }
+        });
+    }
+    drop(tx);
+    rx.recv_timeout(std::time::Duration::from_millis(3800)).ok()
+}
+
+/// Refreshable egress location: tries the public IP lookup first so VPN changes
+/// are reflected, falling back to the system time zone when offline.
 #[tauri::command]
-fn get_local_location() -> Option<LocalLocation> {
-    local_location()
+async fn get_local_location() -> Option<LocalLocation> {
+    tauri::async_runtime::spawn_blocking(|| network_local_location().or_else(local_location))
+        .await
+        .ok()
+        .flatten()
 }
 
 /* --------------------------------------------------------------------------
@@ -745,6 +871,40 @@ mod tests {
         assert_eq!(res[0].country_code.as_deref(), Some("US"));
         assert_eq!(res[0].asn, Some(13335));
         assert_eq!(res[0].as_org.as_deref(), Some("Cloudflare, Inc."));
+    }
+
+    #[test]
+    fn parses_public_egress_location_payloads() {
+        let ipwho = serde_json::json!({
+            "ip": "203.0.113.42",
+            "success": true,
+            "city": "Amsterdam",
+            "country_code": "NL",
+            "latitude": 52.374,
+            "longitude": 4.8897,
+            "timezone": {"id": "Europe/Amsterdam"}
+        });
+        let loc = parse_egress_json(&ipwho).expect("ipwho payload");
+        assert_eq!(loc.egress_ip.as_deref(), Some("203.0.113.42"));
+        assert_eq!(loc.country_code.as_deref(), Some("NL"));
+        assert_eq!(loc.city.as_deref(), Some("Amsterdam"));
+        assert_eq!(loc.timezone, "Europe/Amsterdam");
+        assert_eq!(loc.source.as_deref(), Some("network"));
+        assert!((loc.lat - 52.374).abs() < 1e-9);
+
+        let ipinfo = serde_json::json!({
+            "ip": "198.51.100.7",
+            "city": "Tokyo",
+            "country": "JP",
+            "loc": "35.6895,139.6917",
+            "timezone": "Asia/Tokyo"
+        });
+        let loc = parse_egress_json(&ipinfo).expect("ipinfo payload");
+        assert_eq!(loc.country_code.as_deref(), Some("JP"));
+        assert!((loc.lon - 139.6917).abs() < 1e-9);
+
+        let failed = serde_json::json!({"success": false, "message": "invalid query"});
+        assert!(parse_egress_json(&failed).is_none());
     }
 
     #[cfg(unix)]

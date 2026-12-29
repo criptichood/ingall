@@ -148,7 +148,7 @@ const CountriesLayer = memo(
               <title>
                 {shape.name}
                 {code ? ` (${code})` : ""}
-                {a ? ` — ${a.allowed} connection${a.allowed === 1 ? "" : "s"}` : ""}
+                {a ? `: ${a.allowed} connection${a.allowed === 1 ? "" : "s"}` : ""}
                 {a && a.blocked ? `, ${a.blocked} blocked` : ""}
               </title>
             </path>
@@ -481,7 +481,7 @@ export function WorldMap({
         }}
       >
         <title>
-          {entry.name} ({code}) — {a.allowed} connection{a.allowed === 1 ? "" : "s"}
+          {entry.name} ({code}): {a.allowed} connection{a.allowed === 1 ? "" : "s"}
           {a.blocked ? `, ${a.blocked} blocked` : ""}
         </title>
         {status !== "idle" && <circle className="marker-halo" r={15 / k} />}
@@ -544,7 +544,9 @@ export function WorldMap({
               <title>
                 This device
                 {local
-                  ? ` — approximately ${local.city ? `${local.city}, ` : ""}${local.countryCode ?? ""} (${local.timezone})`
+                  ? `: ${local.egressIp ? `public IP ${local.egressIp}, ` : ""}near ${
+                      local.city ? `${local.city}, ` : ""
+                    }${local.countryCode ?? ""} (${local.timezone})`
                   : ""}
               </title>
               <circle className="me-ping" r={12 / k} strokeWidth={1.2 / k} />

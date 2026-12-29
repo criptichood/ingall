@@ -68,6 +68,7 @@ export function RulesView({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [modal, setModal] = useState<{ prefill?: Partial<NewRuleInput> & { appId?: string } } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Rule | null>(null);
+  const [hintOpen, setHintOpen] = useState(false);
 
   useEffect(() => {
     if (draftRequest) {
@@ -151,32 +152,24 @@ export function RulesView({
                 wins.
               </p>
             </div>
-            <button className="btn btn-primary" onClick={() => setModal({})}>
-              <Icon name="plus" className="icon-sm" />
-              <span>New rule</span>
-            </button>
-          </div>
-
-          {backendName && (
-            <div className="notice notice-info" style={{ marginBottom: 10 }}>
-              <Icon name="info" className="icon-sm" />
-              <div>
-                {backendName.startsWith("macos-pf") || backendName.startsWith("macos-ne") ? (
-                  <>
-                    On macOS the kernel packet filter enforces <strong>Block</strong> rules for IP, CIDR, country,
-                    port (+ protocol) and listening-port scopes. App / bundle blocks (and app isolation) are applied
-                    when the next connection is observed (destination-IP table), domain rules are not enforced at
-                    the packet layer, and <strong>Allow</strong> rules do not override the default-allow policy.
-                  </>
-                ) : (
-                  <>
-                    <strong>Block</strong> rules for port + protocol, IP, CIDR, country and listening-port scopes
-                    are enforced by the active backend; app / bundle blocks are applied per observed process.
-                  </>
-                )}
-              </div>
+            <div className="page-actions">
+              {backendName && (
+                <button
+                  type="button"
+                  className="icon-btn hint-btn"
+                  aria-label="What this backend enforces"
+                  title="What this backend enforces"
+                  onClick={() => setHintOpen(true)}
+                >
+                  <Icon name="info" className="icon-sm" />
+                </button>
+              )}
+              <button className="btn btn-primary" onClick={() => setModal({})}>
+                <Icon name="plus" className="icon-sm" />
+                <span>New rule</span>
+              </button>
             </div>
-          )}
+          </div>
 
           <div className="toolbar">
             <div className="seg tabs" role="tablist" aria-label="Filter rules">
@@ -432,6 +425,54 @@ export function RulesView({
             return created;
           }}
         />
+      )}
+
+      {hintOpen && (
+        <Modal
+          title="What this backend enforces"
+          sub={
+            backendName
+              ? `Active backend: ${backendName}`
+              : "Enforcement depends on the active backend"
+          }
+          icon="info"
+          tone="accent"
+          onClose={() => setHintOpen(false)}
+          footer={
+            <button className="btn btn-primary" onClick={() => setHintOpen(false)}>
+              Got it
+            </button>
+          }
+        >
+          {backendName?.startsWith("macos-pf") || backendName?.startsWith("macos-ne") ? (
+            <ul className="hint-list">
+              <li>
+                <strong>Kernel PF enforces Block rules</strong> for IP, CIDR, country, port with protocol,
+                listening port, global and panic/default-block.
+              </li>
+              <li>
+                <strong>App and bundle blocks</strong>, plus app isolation, are applied when the next connection
+                is observed and then added to the destination-IP table.
+              </li>
+              <li>
+                <strong>Domain rules</strong> are not enforced at the packet layer.
+              </li>
+              <li>
+                <strong>Allow rules</strong> do not override the default-allow policy.
+              </li>
+            </ul>
+          ) : (
+            <ul className="hint-list">
+              <li>
+                <strong>Block rules</strong> for port with protocol, IP, CIDR, country, listening port and global
+                are enforced by the active backend.
+              </li>
+              <li>
+                <strong>App and bundle blocks</strong> are applied per observed process.
+              </li>
+            </ul>
+          )}
+        </Modal>
       )}
 
       {deleteTarget && (

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Ingall Firewall — design system
+   Ingall Firewall design system
    "Calm precision instrument": dark graphite console, restrained periwinkle
    accent, emerald/rose semantics, crisp hairline surfaces.
    ========================================================================== */
@@ -229,7 +229,7 @@ p {
 }
 
 /* --------------------------------------------------------------------------
-   Application shell — the native OS window is the only window chrome, so
+   Application shell: the native OS window is the only window chrome, so
    the app fills the webview edge to edge (no fake title bar / traffic lights).
    -------------------------------------------------------------------------- */
 .stage {
@@ -5049,4 +5049,26 @@ button.usage-col-footer .usage-more-icon {
   top: 0;
   z-index: 3;
   box-shadow: 0 1px 0 var(--border);
+}
+
+/* Rules enforcement hint modal */
+.hint-btn {
+  color: var(--text-3);
+}
+.hint-btn:hover {
+  color: var(--text-1);
+}
+.hint-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.hint-list strong {
+  color: var(--text-1);
+  font-weight: 600;
 }

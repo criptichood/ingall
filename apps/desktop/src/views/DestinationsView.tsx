@@ -20,6 +20,9 @@ export function DestinationsView({
   rules,
   apps,
   local,
+  onRefreshLocation,
+  locationBusy = false,
+  locationUpdatedAt = null,
   onAddGeoRule,
   onToggleRule,
 }: {
@@ -28,6 +31,9 @@ export function DestinationsView({
   rules: Rule[];
   apps: AppIdentity[];
   local: LocalLocation | null;
+  onRefreshLocation?: () => Promise<void>;
+  locationBusy?: boolean;
+  locationUpdatedAt?: number | null;
   onAddGeoRule: (country: string, direction: Direction) => Promise<void>;
   onToggleRule: (rule: Rule) => Promise<void>;
 }) {
@@ -201,6 +207,17 @@ export function DestinationsView({
             </p>
           </div>
           <div className="page-actions">
+            {onRefreshLocation && (
+              <button
+                className="btn btn-secondary btn-sm"
+                disabled={locationBusy}
+                title="Look up the current public egress IP so VPN or network changes update this device's location"
+                onClick={() => void onRefreshLocation()}
+              >
+                <Icon name="refresh" className={`icon-sm ${locationBusy ? "spin" : ""}`} />
+                <span>{locationBusy ? "Refreshing location…" : "Refresh location"}</span>
+              </button>
+            )}
             <div className="seg" role="tablist" aria-label="Map mode">
               {(["world", "list", "heatmap"] as const).map((m) => (
                 <button
@@ -448,7 +465,7 @@ export function DestinationsView({
                         Transferred <b className="mono">{formatBytes(a.bytes)}</b>
                       </span>
                       <span>
-                        Apps <b>{a.apps.length ? a.apps.slice(0, 4).join(", ") : "—"}</b>
+                        Apps <b>{a.apps.length ? a.apps.slice(0, 4).join(", ") : "n/a"}</b>
                       </span>
                     </div>
                     {selectedFlows.length > 0 ? (
@@ -488,7 +505,7 @@ export function DestinationsView({
                                   </td>
                                   <td>
                                     <div className="cell-title" style={{ fontWeight: 500, maxWidth: 200 }}>
-                                      {geo?.asOrg ?? "—"}
+                                      {geo?.asOrg ?? "n/a"}
                                     </div>
                                     <div className="cell-sub mono">
                                       {geo?.asn ? `AS${geo.asn}` : "Unknown network"}
@@ -521,12 +538,18 @@ export function DestinationsView({
           <div className="map-legend">
             <span className="legend-item map-me-legend">
               <Icon name="locate" className="icon-sm" />
-              This device ≈{" "}
-              {local
-                ? `${local.city ? `${local.city}, ` : ""}${
+              {local ? (
+                <>
+                  This device{local.egressIp ? ` (${local.egressIp})` : ""} at{" "}
+                  {`${local.city ? `${local.city}, ` : ""}${
                     local.countryCode ? countryName(local.countryCode) : "Unknown"
-                  } (${local.timezone})`
-                : "location unavailable"}
+                  } (${local.timezone})`}
+                  {local.source === "network" ? " via public IP lookup" : " via system timezone"}
+                  {locationUpdatedAt ? ` · updated ${new Date(locationUpdatedAt).toLocaleTimeString()}` : ""}
+                </>
+              ) : (
+                <>This device location unavailable</>
+              )}
             </span>
             <span className="legend-item">
               <i className="legend-dot dot-accent" />

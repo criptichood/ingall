@@ -275,7 +275,7 @@ export function SettingsView({
                     <div className="setting-label">Background protection (root daemon)</div>
                     <div className="setting-desc">
                       {status.capabilities.live_packet_enforcement
-                        ? `Active — ${status.capabilities.backend_name}. Re-run the bundled Installer package to update or repair the privileged daemon (asks for your administrator password).`
+                        ? `Active: ${status.capabilities.backend_name}. Re-run the bundled Installer package to update or repair the privileged daemon (asks for your administrator password).`
                         : `Not enforcing (${status.capabilities.backend_name}). Install or repair the privileged daemon through the macOS Installer.`}
                     </div>
                   </div>
@@ -330,7 +330,7 @@ export function SettingsView({
                   <div className="setting-label">This backend can do</div>
                   <div className="setting-desc">
                     Reported by <code>ingalld</code> at startup
-                    {status ? ` (${status.capabilities.backend_name} on ${status.capabilities.os})` : ""} — read-only.
+                    {status ? ` (${status.capabilities.backend_name} on ${status.capabilities.os})` : ""}: read-only.
                   </div>
                 </div>
                 <div className="capability-list">
@@ -575,7 +575,7 @@ export function SettingsView({
                 <div>
                   <div className="setting-label">Local database</div>
                   <div className="setting-desc mono" style={{ fontSize: 10.5 }}>
-                    ingalld SQLite (WAL) · journal {diagnostics?.db_journal_entries ?? "—"} entries
+                    ingalld SQLite (WAL) · journal {diagnostics?.db_journal_entries ?? "n/a"} entries
                   </div>
                 </div>
               </div>
@@ -597,13 +597,13 @@ export function SettingsView({
               <div className="setting-row">
                 <div>
                   <div className="setting-label">
-                    Ingall {status?.version ?? "—"} · API {status?.api_version ?? "—"}
+                    Ingall {status?.version ?? "n/a"} · API {status?.api_version ?? "n/a"}
                   </div>
                   <div className="setting-desc">
                     {status
                       ? `Backend ${status.capabilities.backend_name} (${status.capabilities.os}) · uptime ${formatUptime(
                           status.uptime_secs,
-                        )} · ${diagnostics?.active_flows ?? "—"} active flows`
+                        )} · ${diagnostics?.active_flows ?? "n/a"} active flows`
                       : "ingalld is not reachable."}
                   </div>
                 </div>
@@ -616,7 +616,7 @@ export function SettingsView({
               <div className="setting-row is-stacked">
                 <div>
                   <div className="setting-label">Recent daemon log</div>
-                  <div className="setting-desc">Redacted — no payloads or secrets are logged.</div>
+                  <div className="setting-desc">Redacted: no payloads or secrets are logged.</div>
                 </div>
                 <div className="settings-log">
                   {(diagnostics?.recent_logs ?? []).slice(0, 5).join("\n") ||

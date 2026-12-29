@@ -162,8 +162,8 @@ export function SweepView({
                 {criticalCount
                   ? `${criticalCount} critical finding${criticalCount === 1 ? "" : "s"} found`
                   : "No critical findings found"}
-              </strong>{" "}
-              — {items.length} finding{items.length === 1 ? "" : "s"} in total
+              </strong>
+              , {items.length} finding{items.length === 1 ? "" : "s"} in total
               <div className="sweep-summary-meta">
                 {latestTs ? `Last sweep: ${formatRelative(latestTs)}` : "Sweep has not returned findings yet"} ·
                 deterministic checks only
@@ -239,7 +239,7 @@ export function SweepView({
                           <div className="cell-title" style={{ fontWeight: 500, maxWidth: 150 }}>
                             {f.app_name}
                           </div>
-                          <div className="cell-sub mono">{f.pid != null ? `PID ${f.pid}` : "—"}</div>
+                          <div className="cell-sub mono">{f.pid != null ? `PID ${f.pid}` : "n/a"}</div>
                         </td>
                         <td className="cell-mono muted nowrap">{formatClock(f.ts_ms)}</td>
                       </tr>
@@ -290,7 +290,7 @@ export function SweepView({
                       </div>
                       <div className="kv-row">
                         <span className="kv-key">Process ID</span>
-                        <span className="kv-val mono">{selected.pid ?? "—"}</span>
+                        <span className="kv-val mono">{selected.pid ?? "n/a"}</span>
                       </div>
                       <div className="kv-row">
                         <span className="kv-key">Detected</span>

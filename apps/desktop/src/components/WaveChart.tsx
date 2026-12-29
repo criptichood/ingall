@@ -284,7 +284,7 @@ function drawAppPin(
 }
 
 /* ==========================================================================
-   Dashboard spark / pulse chart — continuous streaming waveform
+   Dashboard spark / pulse chart: continuous streaming waveform
    ========================================================================== */
 export function SparkWave({
   samples,
@@ -573,7 +573,7 @@ export function SparkWave({
 }
 
 /* ==========================================================================
-   Live traffic stacked waveform with app pins — continuous streaming
+   Live traffic stacked waveform with app pins: continuous streaming
    ========================================================================== */
 export interface ChartBand {
   id: string;

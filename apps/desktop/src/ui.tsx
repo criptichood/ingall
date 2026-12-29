@@ -500,7 +500,7 @@ export function actionBadge(action: RuleAction): string {
 }
 
 export function actionLabel(action: string): string {
-  return action ? action.charAt(0).toUpperCase() + action.slice(1) : "—";
+  return action ? action.charAt(0).toUpperCase() + action.slice(1) : "n/a";
 }
 
 export function directionLabel(dir: string): string {

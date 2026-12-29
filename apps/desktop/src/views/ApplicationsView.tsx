@@ -247,7 +247,7 @@ export function ApplicationsView({
                   </div>
                   <div className="kv-row">
                     <span className="kv-key">Bundle ID</span>
-                    <span className="kv-val mono">{selected.bundle_id || "—"}</span>
+                    <span className="kv-val mono">{selected.bundle_id || "n/a"}</span>
                   </div>
                   <div className="kv-row">
                     <span className="kv-key">Executable</span>

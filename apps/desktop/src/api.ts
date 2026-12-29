@@ -78,6 +78,10 @@ export interface LocalLocation {
   countryCode: string | null;
   timezone: string;
   city: string | null;
+  /** Public egress IP used for the location lookup (reflects VPN). */
+  egressIp?: string | null;
+  /** "network" for public IP lookup, "system_timezone" for offline fallback. */
+  source?: string | null;
 }
 
 export interface IpGeo {

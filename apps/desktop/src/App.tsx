@@ -134,6 +134,9 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [localLocation, setLocalLocation] = useState<LocalLocation | null>(null);
+  const [locationBusy, setLocationBusy] = useState(false);
+  const [locationUpdatedAt, setLocationUpdatedAt] = useState<number | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
@@ -175,7 +178,7 @@ export function App() {
   /* ------------------------------------------------------------------ */
   /* Daemon data                                                        */
   /* ------------------------------------------------------------------ */
-  // Fast lane (1 s): live telemetry only — status, throughput history, active
+  // Fast lane (1 s): live telemetry only: status, throughput history, active
   // flows and pending prompts. The charts scroll continuously between these
   // samples, so a 1 s feed is enough for a streaming look.
   const refreshFast = useCallback(async () => {
@@ -243,6 +246,45 @@ export function App() {
     }
   }, []);
 
+  const refreshLocalLocation = useCallback(
+    async (announce = false) => {
+      setLocationBusy(true);
+      try {
+        const loc = await getLocalLocation();
+        setLocalLocation(loc);
+        setLocationUpdatedAt(Date.now());
+        if (announce) {
+          if (!loc) {
+            notify("Could not determine this device's location", "warn");
+          } else if (loc.source === "network") {
+            const place = [loc.city, loc.countryCode].filter(Boolean).join(", ");
+            notify(`Location refreshed${place ? `: ${place}` : ""}${loc.egressIp ? ` (${loc.egressIp})` : ""}`, "ok");
+          } else {
+            notify("Network location unavailable; using system time zone", "warn");
+          }
+        }
+        return loc;
+      } catch (err) {
+        if (announce) notify(err instanceof Error ? err.message : String(err), "danger");
+        return null;
+      } finally {
+        setLocationBusy(false);
+      }
+    },
+    [notify],
+  );
+
+  const refreshAll = useCallback(async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([refresh(), refreshFindings(), refreshLocalLocation(false)]);
+      notify("Refreshed data and network location", "ok");
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refreshing, refresh, refreshFindings, refreshLocalLocation, notify]);
+
   useEffect(() => {
     void refresh();
     void refreshFindings();
@@ -279,14 +321,8 @@ export function App() {
   }, [prompts.length]);
 
   useEffect(() => {
-    let alive = true;
-    void getLocalLocation().then((loc) => {
-      if (alive) setLocalLocation(loc);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
+    void refreshLocalLocation(false);
+  }, [refreshLocalLocation]);
 
   /* ------------------------------------------------------------------ */
   /* Daemon mutations (same IPC commands and payloads as before)       */
@@ -327,7 +363,7 @@ export function App() {
         tone: "danger",
         onConfirm: async () => {
           await togglePanic(true);
-          notify("Panic killswitch engaged — all non-exempt traffic blocked", "danger");
+          notify("Panic killswitch engaged: all non-exempt traffic blocked", "danger");
         },
       });
     }
@@ -343,7 +379,7 @@ export function App() {
       await refresh();
       void refreshFindings();
       notify(
-        `${app.display_name} ${app.isolated ? "restored to network" : "isolated — all network access blocked"}`,
+        `${app.display_name} ${app.isolated ? "restored to network" : "isolated: all network access blocked"}`,
         app.isolated ? "ok" : "danger",
       );
     } catch (err) {
@@ -493,8 +529,8 @@ export function App() {
       if (!res) return;
       notify(
         res.length
-          ? `Sweep complete — ${res.length} finding${res.length === 1 ? "" : "s"}`
-          : "Sweep complete — no findings",
+          ? `Sweep complete: ${res.length} finding${res.length === 1 ? "" : "s"}`
+          : "Sweep complete: no findings",
         res.some((f) => ["critical", "high"].includes(f.severity.toLowerCase())) ? "warn" : "ok",
       );
     } finally {
@@ -547,7 +583,7 @@ export function App() {
     setProtectBusy(true);
     try {
       await installProtection();
-      notify("Installer opened — approve the installation to enable enforcement", "info");
+      notify("Installer opened: approve the installation to enable enforcement", "info");
       // The Installer runs asynchronously; normal polling picks up the new
       // daemon (macos-pf) as soon as it starts and the banner disappears.
     } catch (err) {
@@ -608,10 +644,10 @@ export function App() {
       },
       {
         group: "Actions",
-        label: "Refresh data now",
+        label: "Refresh data and location",
         icon: "refresh",
-        hint: "ingalld",
-        run: () => void refresh(),
+        hint: "All sources",
+        run: () => void refreshAll(),
       },
       {
         group: "Actions",
@@ -625,7 +661,7 @@ export function App() {
       },
     ];
     return [...views, ...actions];
-  }, [live, theme, status?.panic_mode, settings, refresh, sweepBusy]);
+  }, [live, theme, status?.panic_mode, settings, refresh, refreshAll, sweepBusy]);
 
   const filteredCommands = useMemo(() => {
     const q = cmdQuery.trim().toLowerCase();
@@ -875,6 +911,15 @@ export function App() {
                   <kbd>⌘K</kbd>
                 </button>
                 <button
+                  className="icon-btn"
+                  aria-label="Refresh data and network location"
+                  title="Refresh all data and current IP location"
+                  disabled={refreshing}
+                  onClick={() => void refreshAll()}
+                >
+                  <Icon name="refresh" className={`icon-sm ${refreshing ? "spin" : ""}`} />
+                </button>
+                <button
                   className={`icon-btn ${!live ? "is-paused" : ""}`}
                   aria-label={live ? "Pause live updates" : "Resume live updates"}
                   aria-pressed={!live}
@@ -966,7 +1011,7 @@ export function App() {
                 </span>
                 <div className="prompt-copy">
                   <div className="prompt-title">
-                    <strong>Panic killswitch is on</strong> — all non-exempt incoming and outgoing traffic is blocked.
+                    <strong>Panic killswitch is on</strong>: all non-exempt incoming and outgoing traffic is blocked.
                   </div>
                   <div className="prompt-sub">
                     {settings?.panic_allow_loopback ? "Loopback IPC exempt" : "Loopback also blocked"} ·{" "}
@@ -990,12 +1035,12 @@ export function App() {
                   <div className="prompt-title">
                     {protectionFailed ? (
                       <>
-                        <strong>Protection failed to apply</strong> — the privileged daemon is running, but its PF
+                        <strong>Protection failed to apply</strong>: the privileged daemon is running, but its PF
                         ruleset was rejected.
                       </>
                     ) : (
                       <>
-                        <strong>Observe-only mode</strong> — blocks are recorded but not enforced until background
+                        <strong>Observe-only mode</strong>: blocks are recorded but not enforced until background
                         protection is installed.
                       </>
                     )}
@@ -1005,7 +1050,7 @@ export function App() {
                       ? "Open the log for the exact error, then re-run the protection installer to repair it."
                       : status.capabilities.os === "macos"
                         ? "Opens the macOS Installer for the bundled protection package (root daemon + boot LaunchDaemon + PF packet filter). Approve it there with your administrator password."
-                        : `Installing the privileged background service is not implemented for ${status.capabilities.os} yet — see docs/CROSS_PLATFORM.md.`}
+                        : `Installing the privileged background service is not implemented for ${status.capabilities.os} yet: see docs/CROSS_PLATFORM.md.`}
                   </div>
                 </div>
                 <div className="prompt-actions">
@@ -1035,7 +1080,7 @@ export function App() {
                 </span>
                 <div className="prompt-copy">
                   <div className="prompt-title">
-                    <strong>Can&apos;t reach ingalld</strong> — {error}
+                    <strong>Can&apos;t reach ingalld</strong>: {error}
                   </div>
                   <div className="prompt-sub">
                     {lastUpdated
@@ -1095,6 +1140,11 @@ export function App() {
                   rules={rules}
                   apps={apps}
                   local={localLocation}
+                  onRefreshLocation={async () => {
+                    await refreshLocalLocation(true);
+                  }}
+                  locationBusy={locationBusy}
+                  locationUpdatedAt={locationUpdatedAt}
                   onAddGeoRule={addGeoRule}
                   onToggleRule={toggleRule}
                 />

@@ -195,7 +195,7 @@ export function UsageView({
 
   /* ---- selected range window ---- */
   const nowMs = Date.now();
-  const windowLabel = `${shortDateFmt.format(nowMs - hours * 3600e3)} – ${shortDateFmt.format(nowMs)}`;
+  const windowLabel = `${shortDateFmt.format(nowMs - hours * 3600e3)} to ${shortDateFmt.format(nowMs)}`;
   const share = 1;
 
   /* ---- per-app usage bars (top apps + Other bucket) ---- */
@@ -619,7 +619,7 @@ export function UsageView({
                   <div
                     className="usage-item usage-item-static"
                     key={h.host}
-                    title={`${h.host} — ${h.app}${h.appCount > 1 ? ` +${h.appCount - 1} more` : ""} · right-click to copy or see details`}
+                    title={`${h.host}: ${h.app}${h.appCount > 1 ? ` +${h.appCount - 1} more` : ""} · right-click to copy or see details`}
                     onContextMenu={(e) => openHostMenu(e, h)}
                   >
                     <span className="flag usage-flag">{countryFlag(h.country)}</span>
@@ -1019,7 +1019,7 @@ export function UsageView({
               </div>
               <div className="kv-row">
                 <span className="kv-key">Bundle ID</span>
-                <span className="kv-val mono">{detailInfo?.bundle_id || "—"}</span>
+                <span className="kv-val mono">{detailInfo?.bundle_id || "n/a"}</span>
               </div>
               <div className="kv-row">
                 <span className="kv-key">Usage in view</span>
@@ -1075,7 +1075,7 @@ export function UsageView({
               </div>
             ) : (
               <div className="usage-empty">
-                No active connections right now. The install location above is where this app runs from — compare it
+                No active connections right now. The install location above is where this app runs from; compare it
                 with the vendor’s expected path to spot renamed or disguised copies.
               </div>
             )}

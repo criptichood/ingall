@@ -110,7 +110,7 @@ export function AlertsView({
     }
     const rule = a.rule_id ? ruleById.get(a.rule_id) : null;
     if (rule) {
-      return `Blocked by rule “${rule.name}” — ${scopeLabel(rule.scope)} “${ruleTarget(
+      return `Blocked by rule “${rule.name}”: ${scopeLabel(rule.scope)} “${ruleTarget(
         rule,
       )}”, ${directionLabel(rule.direction).toLowerCase()}, priority ${rule.priority}. Existing flows are re-evaluated when rules change.`;
     }
@@ -377,7 +377,7 @@ export function AlertsView({
                       </div>
                       <div className="kv-row">
                         <span className="kv-key">Destination</span>
-                        <span className="kv-val mono">{selected.dest_host || "—"}</span>
+                        <span className="kv-val mono">{selected.dest_host || "n/a"}</span>
                       </div>
                       <div className="kv-row">
                         <span className="kv-key">Address</span>
@@ -401,7 +401,7 @@ export function AlertsView({
                       </div>
                       <div className="kv-row">
                         <span className="kv-key">Binary</span>
-                        <span className="kv-val mono">{selected.binary_path || "—"}</span>
+                        <span className="kv-val mono">{selected.binary_path || "n/a"}</span>
                       </div>
                       <div className="kv-row">
                         <span className="kv-key">Rule triggered</span>

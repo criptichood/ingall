@@ -194,7 +194,7 @@ export function LiveTrafficView({
         <div className="page-head page-head-compact">
           <div>
             <p className="page-sub" style={{ marginTop: 0 }}>
-              Flow metadata only — Ingall never captures or inspects packet payloads.
+              Flow metadata only. Ingall never captures or inspects packet payloads.
             </p>
           </div>
           <div className="page-actions">
