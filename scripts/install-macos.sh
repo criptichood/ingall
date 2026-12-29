@@ -42,6 +42,14 @@ fi
 PRIVILEGED=0
 [[ "${EUID:-$(id -u)}" -eq 0 || -n "${SUDO}" ]] && PRIVILEGED=1
 
+# If the privileged (enforcing) daemon is already installed, do not let an
+# unprivileged dev install clobber it with the observe-only user LaunchAgent.
+if [[ "${PRIVILEGED}" -eq 0 && -f "/Library/LaunchDaemons/${LABEL}.plist" ]]; then
+  echo "Ingall background protection is installed as a root LaunchDaemon." >&2
+  echo "Re-run with administrator rights to update it: sudo bash scripts/install-macos.sh" >&2
+  exit 1
+fi
+
 pids_matching() {
   ps -axo pid=,command= | awk -v pat="$1" 'index($0, pat) && !/awk/ {print $1}'
 }
