@@ -790,7 +790,7 @@ export function App() {
     { label: "Overview", items: ["dashboard"] },
     { label: "Protect", items: ["firewall", "rules", "alerts", "sweep"] },
     { label: "Network", items: ["monitor", "map", "ports"] },
-    { label: "System", items: ["docs", "logs", "mcp", "settings"] },
+    { label: "System", items: ["logs", "mcp", "docs", "settings"] },
   ];
 
   const badgeFor = (v: NavView): { text: string; cls: string } | null => {

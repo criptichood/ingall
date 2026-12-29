@@ -39,8 +39,8 @@ export const NAV_ORDER: NavView[] = [
   "monitor",
   "map",
   "ports",
-  "docs",
   "logs",
   "mcp",
+  "docs",
   "settings",
 ];
