@@ -1013,6 +1013,15 @@ export function App() {
                   </div>
                 </div>
                 <div className="prompt-actions">
+                  {typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent) && (
+                    <button
+                      className="btn btn-sm btn-primary"
+                      disabled={protectBusy}
+                      onClick={() => void enableProtection()}
+                    >
+                      {protectBusy ? "Opening…" : "Install / repair protection…"}
+                    </button>
+                  )}
                   <button className="btn btn-sm btn-secondary" onClick={() => void refresh()}>
                     Retry
                   </button>

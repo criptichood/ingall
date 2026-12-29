@@ -62,11 +62,30 @@ if [[ -n "${OP_NAME}" ]]; then
     rm -f "${OP_HOME}/Library/LaunchAgents/${LABEL}.plist"
   fi
 fi
-for pid in $(ps -axo pid=,command= | awk '{cmd=substr($0,index($0,$2)); if (cmd ~ /(^|\/)ingalld( |$)/) print $1}'); do
+# Stop only real ingalld daemon processes. Never match the shell running this
+# script: its command line ends with the daemon path argument, which a naive
+# substring match would select (self-kill — caused a silent partial install).
+SELF_SKIP=" $$ "
+_p=$$
+while [[ "${_p}" != "1" && -n "${_p}" ]]; do
+  _p="$(ps -o ppid= -p "${_p}" 2>/dev/null | tr -d ' ')"
+  [[ -n "${_p}" ]] && SELF_SKIP="${SELF_SKIP}${_p} "
+done
+for pid in $(ps -axo pid=,command= | awk -v skip="${SELF_SKIP}" '
+  {
+    pid = $1;
+    if (index(skip, " " pid " ")) next;
+    cmd = $0;
+    sub(/^[ \t]*[0-9]+[ \t]+/, "", cmd);
+    # argv[0] must be the ingalld binary itself (covers the path with spaces).
+    if (cmd ~ /^\/Library\/Application Support\/Ingall\/bin\/ingalld( |$)/) { print pid; next; }
+    if (cmd ~ /^([^ ]*\/)?ingalld( |$)/) print pid;
+  }'); do
   kill "${pid}" 2>/dev/null || true
 done
 sleep 0.6
 rm -f "${SOCKET}"
+echo "[helper-setup] stopped old daemons; stale socket removed"
 
 # --- Install daemon binary ---------------------------------------------------
 DAEMON_REAL="$(cd "$(dirname "${DAEMON_SRC}")" 2>/dev/null && pwd)/$(basename "${DAEMON_SRC}")"
@@ -80,6 +99,7 @@ else
   chmod 755 "${BIN}"
 fi
 chown root:wheel "${BIN}"
+echo "[helper-setup] daemon binary installed at ${BIN}"
 
 # Seed the root DB from the legacy per-user DB once (keeps rules/isolation).
 if [[ -n "${OP_HOME:-}" && ! -f "${DB}" && -f "${OP_HOME}/Library/Application Support/Ingall/ingall.db" ]]; then
@@ -117,6 +137,7 @@ cat > "${PLIST}" <<EOF
 EOF
 chown root:wheel "${PLIST}"
 chmod 644 "${PLIST}"
+echo "[helper-setup] LaunchDaemon written: ${PLIST}"
 
 # --- PF integration: managed block at the top of /etc/pf.conf ----------------
 # Keeps every existing rule; only adds the Ingall anchor reference ahead of
@@ -150,9 +171,15 @@ chown root:wheel "${PF_ANCHOR_FILE}"
 chmod 644 "${PF_ANCHOR_FILE}"
 
 # --- Start the daemon and enable PF ------------------------------------------
-if ! launchctl bootstrap system "${PLIST}" >/dev/null 2>&1; then
+if launchctl bootstrap system "${PLIST}" >/dev/null 2>&1; then
+  echo "[helper-setup] LaunchDaemon bootstrapped (launchctl bootstrap system)"
+else
   launchctl unload "${PLIST}" >/dev/null 2>&1 || true
-  launchctl load -w "${PLIST}" >/dev/null 2>&1 || true
+  if launchctl load -w "${PLIST}" >/dev/null 2>&1; then
+    echo "[helper-setup] LaunchDaemon loaded (launchctl load fallback)"
+  else
+    echo "[helper-setup] WARNING: launchctl could not start ${LABEL}"
+  fi
 fi
 launchctl enable "system/${LABEL}" >/dev/null 2>&1 || true
 /sbin/pfctl -E >/dev/null 2>&1 || true
