@@ -40,6 +40,7 @@ export function AlertsView({
   onNotify: (message: string, tone?: "ok" | "danger" | "warn" | "info") => void;
 }) {
   const [tab, setTab] = useState<"all" | "high" | "prompt" | "other">("all");
+  const [range, setRange] = useState<"24h" | "7d" | "all">("7d");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -56,21 +57,30 @@ export function AlertsView({
     return a.rule_id || "Default policy";
   };
 
+  // Age filter: old blocks drop out of the default view automatically; the
+  // full history (bounded by the daemon's retention setting) stays available.
+  const ranged = useMemo(() => {
+    if (range === "all") return alerts;
+    const now = Date.now();
+    const cutoff = range === "24h" ? now - 86_400_000 : now - 7 * 86_400_000;
+    return alerts.filter((a) => a.ts_ms >= cutoff);
+  }, [alerts, range]);
+
   const counts = useMemo(
     () => ({
-      all: alerts.length,
-      high: alerts.filter((a) => severityMeta(a.severity).group === "critical").length,
-      prompt: alerts.filter((a) => a.rule_id === "system:prompt-timeout").length,
-      other: alerts.filter(
+      all: ranged.length,
+      high: ranged.filter((a) => severityMeta(a.severity).group === "critical").length,
+      prompt: ranged.filter((a) => a.rule_id === "system:prompt-timeout").length,
+      other: ranged.filter(
         (a) => a.rule_id !== "system:prompt-timeout" && severityMeta(a.severity).group !== "critical",
       ).length,
     }),
-    [alerts],
+    [ranged],
   );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return alerts
+    return ranged
       .filter((a) => {
         if (tab === "high") return severityMeta(a.severity).group === "critical";
         if (tab === "prompt") return a.rule_id === "system:prompt-timeout";
@@ -89,7 +99,7 @@ export function AlertsView({
           a.rule_id || "",
         ].some((s) => s.toLowerCase().includes(q));
       });
-  }, [alerts, tab, search, ruleById]);
+  }, [ranged, tab, search, ruleById]);
 
   const selected =
     filtered.find((a, idx) => alertKey(a, idx) === selectedKey) ?? filtered[0] ?? null;
@@ -187,6 +197,24 @@ export function AlertsView({
               </button>
             </div>
             <div className="toolbar-row-plain" style={{ flex: 1, justifyContent: "flex-end" }}>
+              <div className="seg" role="tablist" aria-label="Alert age">
+                {(
+                  [
+                    ["24h", "24h"],
+                    ["7d", "7d"],
+                    ["all", "All time"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    className={`seg-btn ${range === key ? "is-active" : ""}`}
+                    title={key === "all" ? "Show the full retained history" : `Blocked alerts from the last ${label}`}
+                    onClick={() => setRange(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <label className="search-box search-box-sm">
                 <Icon name="search" className="icon-sm" />
                 <input

@@ -38,6 +38,18 @@ impl DaemonService {
     pub fn new(storage: Storage, backend: Arc<dyn FirewallBackend>) -> Result<Self, String> {
         let storage = Arc::new(Mutex::new(storage));
 
+        // Retention: drop blocked-alert history older than settings.retention_days.
+        {
+            let guard = storage
+                .lock()
+                .map_err(|_| "storage lock poisoned".to_string())?;
+            if let Ok(settings) = guard.get_settings() {
+                let cutoff = Utc::now().timestamp_millis()
+                    - settings.retention_days.max(1) as i64 * 86_400_000;
+                let _ = guard.prune_blocked_events(cutoff);
+            }
+        }
+
         // Ensure baseline host apps exist if DB is brand new (real macOS system binaries)
         {
             let guard = storage
@@ -561,6 +573,9 @@ impl DaemonService {
                     guard
                         .save_settings(&settings)
                         .map_err(|e| ("STORAGE_ERROR", e.to_string()))?;
+                    let cutoff = Utc::now().timestamp_millis()
+                        - settings.retention_days.max(1) as i64 * 86_400_000;
+                    let _ = guard.prune_blocked_events(cutoff);
                 }
                 let revoked = self
                     .recompile_and_apply()

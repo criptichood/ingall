@@ -4500,3 +4500,34 @@ button.usage-item:hover {
   word-break: break-word;
   user-select: text;
 }
+
+/* Usage columns: fixed-height scrollable app/host lists, "+N more" is a real toggle */
+.usage-list-body {
+  height: 344px;
+  max-height: 344px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+  flex: 0 0 auto;
+  scrollbar-width: thin;
+}
+button.usage-item-more {
+  width: calc(100% + 12px);
+  cursor: pointer;
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  flex: 0 0 auto;
+}
+button.usage-item-more:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent-border);
+}
+.usage-item-sub {
+  display: block;
+  font-size: 10px;
+  color: var(--text-3);
+  line-height: 1.2;
+}
+.usage-columns > .usage-col {
+  align-items: stretch;
+}

@@ -1100,7 +1100,13 @@ export function App() {
               )}
               {view === "ports" && <PortsView ports={ports} rules={rules} onLockPort={lockPortLocalhost} />}
               {view === "sweep" && (
-                <SweepView findings={findings} busy={sweepBusy} onRunSweep={runSweep} />
+                <SweepView
+                  findings={findings}
+                  busy={sweepBusy}
+                  onRunSweep={runSweep}
+                  blockedCount={status?.blocked_events_count ?? 0}
+                  onClearAlerts={clearAlerts}
+                />
               )}
               {view === "rules" && (
                 <RulesView
@@ -1114,6 +1120,7 @@ export function App() {
                   onCreateRule={createRule}
                   draftRequest={ruleDraftRequest}
                   onDraftHandled={() => setRuleDraftRequest(null)}
+                  backendName={status?.capabilities.backend_name}
                 />
               )}
               {view === "alerts" && (
@@ -1143,6 +1150,7 @@ export function App() {
                   onClearAlerts={clearAlerts}
                   onRefresh={refresh}
                   onNotify={notify}
+                  onInstallProtection={status?.capabilities.os === "macos" ? enableProtection : undefined}
                 />
               )}
             </main>

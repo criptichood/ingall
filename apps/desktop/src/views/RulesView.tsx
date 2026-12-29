@@ -49,6 +49,7 @@ export function RulesView({
   onCreateRule,
   draftRequest,
   onDraftHandled,
+  backendName,
 }: {
   rules: Rule[];
   apps: AppIdentity[];
@@ -60,6 +61,7 @@ export function RulesView({
   onCreateRule: (input: NewRuleInput) => Promise<Rule | null>;
   draftRequest?: { id: number; prefill: Partial<NewRuleInput> } | null;
   onDraftHandled?: () => void;
+  backendName?: string | null;
 }) {
   const [tab, setTab] = useState<"all" | "app" | "domain" | "geo" | "port" | "global">("all");
   const [search, setSearch] = useState("");
@@ -154,6 +156,27 @@ export function RulesView({
               <span>New rule</span>
             </button>
           </div>
+
+          {backendName && (
+            <div className="notice notice-info" style={{ marginBottom: 10 }}>
+              <Icon name="info" className="icon-sm" />
+              <div>
+                {backendName.startsWith("macos-pf") || backendName.startsWith("macos-ne") ? (
+                  <>
+                    On macOS the kernel packet filter enforces <strong>Block</strong> rules for IP, CIDR, country,
+                    port (+ protocol) and listening-port scopes. App / bundle blocks (and app isolation) are applied
+                    when the next connection is observed (destination-IP table), domain rules are not enforced at
+                    the packet layer, and <strong>Allow</strong> rules do not override the default-allow policy.
+                  </>
+                ) : (
+                  <>
+                    <strong>Block</strong> rules for port + protocol, IP, CIDR, country and listening-port scopes
+                    are enforced by the active backend; app / bundle blocks are applied per observed process.
+                  </>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="toolbar">
             <div className="seg tabs" role="tablist" aria-label="Filter rules">

@@ -531,6 +531,15 @@ impl Storage {
         Ok(removed)
     }
 
+    /// Delete blocked events older than `older_than_ts_ms` (retention cleanup).
+    pub fn prune_blocked_events(&self, older_than_ts_ms: i64) -> Result<usize, StorageError> {
+        let removed = self.conn.execute(
+            "DELETE FROM blocked_events WHERE ts_ms < ?1",
+            params![older_than_ts_ms],
+        )?;
+        Ok(removed)
+    }
+
     pub fn record_usage(
         &self,
         bucket_ts: i64,

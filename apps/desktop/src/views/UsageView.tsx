@@ -44,13 +44,21 @@ export function UsageView({
   const [selectedApp, setSelectedApp] = useState<string | null>(null);
   const [brush, setBrush] = useState<{ start: number; end: number }>({ start: 0, end: 1 });
   const [hoverTip, setHoverTip] = useState<{ x: number; text: string } | null>(null);
+  const [expandApps, setExpandApps] = useState(false);
+  const [expandHosts, setExpandHosts] = useState(false);
   const dragRef = useRef<{ handle: "start" | "end"; rect: DOMRect } | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setBrush({ start: 0, end: 1 });
     setSelectedApp(null);
+    setExpandApps(false);
+    setExpandHosts(false);
   }, [hours, proto]);
+
+  useEffect(() => {
+    setExpandHosts(false);
+  }, [selectedApp]);
 
   const filtered = useMemo(
     () => usage.filter((u) => proto === "all" || u.proto === proto),
@@ -442,8 +450,8 @@ export function UsageView({
                 <span>Apps</span>
                 <span className="usage-col-meta">{appRows.length}</span>
               </div>
-              <div className="usage-col-body">
-                {appRows.slice(0, 8).map((r) => (
+              <div className="usage-col-body usage-list-body">
+                {(expandApps ? appRows : appRows.slice(0, 8)).map((r) => (
                   <button
                     key={r.appId}
                     className={`usage-item ${selectedApp === r.appId ? "is-selected" : ""}`}
@@ -469,21 +477,32 @@ export function UsageView({
                   </button>
                 ))}
                 {appRows.length > 8 && (
-                  <div className="usage-item usage-item-static">
+                  <button
+                    type="button"
+                    className="usage-item usage-item-more"
+                    aria-expanded={expandApps}
+                    title={expandApps ? "Collapse the app list" : "Show all apps in this column"}
+                    onClick={() => setExpandApps((v) => !v)}
+                  >
                     <span className="usage-more-icon">
-                      <Icon name="grid" className="icon-sm" />
+                      <Icon name={expandApps ? "chevron-down" : "grid"} className="icon-sm" />
                     </span>
                     <span className="usage-item-main">
                       <span className="usage-item-top">
-                        <span className="usage-item-name">+{appRows.length - 8} more apps</span>
+                        <span className="usage-item-name">
+                          {expandApps ? "Show fewer apps" : `Show all ${appRows.length} apps`}
+                        </span>
                         <span className="usage-item-val">
-                          {formatBytes(
-                            appRows.slice(8).reduce((n, r) => n + r.total, 0) * share,
-                          )}
+                          {expandApps
+                            ? `${appRows.length} apps`
+                            : formatBytes(appRows.slice(8).reduce((n, r) => n + r.total, 0) * share)}
                         </span>
                       </span>
+                      {!expandApps && (
+                        <span className="usage-item-sub">+{appRows.length - 8} more apps</span>
+                      )}
                     </span>
-                  </div>
+                  </button>
                 )}
                 {appRows.length === 0 && <div className="usage-empty">No usage recorded in this window yet.</div>}
               </div>
@@ -506,8 +525,8 @@ export function UsageView({
                   )}
                 </span>
               </div>
-              <div className="usage-col-body">
-                {hosts.slice(0, 9).map((h) => (
+              <div className="usage-col-body usage-list-body">
+                {(expandHosts ? hosts : hosts.slice(0, 8)).map((h) => (
                   <div className="usage-item usage-item-static" key={h.host}>
                     <span className="flag usage-flag">{countryFlag(h.country)}</span>
                     <span className="usage-item-main">
@@ -528,20 +547,33 @@ export function UsageView({
                     </span>
                   </div>
                 ))}
-                {hosts.length > 9 && (
-                  <div className="usage-item usage-item-static">
+                {hosts.length > 8 && (
+                  <button
+                    type="button"
+                    className="usage-item usage-item-more"
+                    aria-expanded={expandHosts}
+                    title={expandHosts ? "Collapse the host list" : "Show all hosts in this column"}
+                    onClick={() => setExpandHosts((v) => !v)}
+                  >
                     <span className="usage-more-icon">
-                      <Icon name="grid" className="icon-sm" />
+                      <Icon name={expandHosts ? "chevron-down" : "grid"} className="icon-sm" />
                     </span>
                     <span className="usage-item-main">
                       <span className="usage-item-top">
-                        <span className="usage-item-name">+{hosts.length - 9} more hosts</span>
+                        <span className="usage-item-name">
+                          {expandHosts ? "Show fewer hosts" : `Show all ${hosts.length} hosts`}
+                        </span>
                         <span className="usage-item-val">
-                          {formatBytes(hosts.slice(9).reduce((n, h) => n + h.bytes, 0))}
+                          {expandHosts
+                            ? `${hosts.length} hosts`
+                            : formatBytes(hosts.slice(8).reduce((n, h) => n + h.bytes, 0))}
                         </span>
                       </span>
+                      {!expandHosts && (
+                        <span className="usage-item-sub">+{hosts.length - 8} more hosts</span>
+                      )}
                     </span>
-                  </div>
+                  </button>
                 )}
                 {hosts.length === 0 && (
                   <div className="usage-empty">

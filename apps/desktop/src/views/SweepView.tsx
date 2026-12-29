@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { ThreatFinding } from "../api";
-import { Icon, formatClock, formatRelative, severityMeta } from "../ui";
+import { Icon, Modal, formatClock, formatRelative, severityMeta } from "../ui";
 
 const CATEGORY_LABELS: Record<string, string> = {
   exposed_port: "Exposed port",
@@ -13,13 +13,31 @@ export function SweepView({
   findings,
   busy,
   onRunSweep,
+  blockedCount = 0,
+  onClearAlerts,
 }: {
   findings: ThreatFinding[];
   busy: boolean;
   onRunSweep: () => Promise<void>;
+  blockedCount?: number;
+  onClearAlerts?: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<"all" | "critical" | "other">("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+
+  const clearHistory = async () => {
+    if (!onClearAlerts || clearing) return;
+    setClearing(true);
+    try {
+      await onClearAlerts();
+      setConfirmClear(false);
+      setSelectedId(null);
+    } finally {
+      setClearing(false);
+    }
+  };
 
   const criticalCount = findings.filter((f) => severityMeta(f.severity).group === "critical").length;
   const otherCount = findings.length - criticalCount;
@@ -48,10 +66,23 @@ export function SweepView({
                 unless you opt in.
               </p>
             </div>
-            <button className="btn btn-primary" disabled={busy} onClick={() => void onRunSweep()}>
-              <Icon name="radar" className={`icon-sm ${busy ? "spin" : ""}`} />
-              <span>{busy ? "Scanning…" : "Run sweep"}</span>
-            </button>
+            <div className="page-actions">
+              {onClearAlerts && (
+                <button
+                  className="btn btn-ghost btn-danger-text"
+                  disabled={blockedCount === 0 || clearing}
+                  title="Clear blocked-alert history (sweep findings derived from blocked attempts disappear too)"
+                  onClick={() => setConfirmClear(true)}
+                >
+                  <Icon name="trash" className="icon-sm" />
+                  <span>Clear history{blockedCount ? ` (${blockedCount})` : ""}</span>
+                </button>
+              )}
+              <button className="btn btn-primary" disabled={busy} onClick={() => void onRunSweep()}>
+                <Icon name="radar" className={`icon-sm ${busy ? "spin" : ""}`} />
+                <span>{busy ? "Scanning…" : "Run sweep"}</span>
+              </button>
+            </div>
           </div>
 
           <div
@@ -251,6 +282,26 @@ export function SweepView({
           )}
         </aside>
       </div>
+
+      {confirmClear && (
+        <Modal
+          title="Clear blocked history?"
+          sub={`Deletes ${blockedCount} recorded blocked event${blockedCount === 1 ? "" : "s"}. Sweep findings derived from blocked attempts disappear; rules, app isolation and open-port findings are kept.`}
+          icon="alert"
+          tone="danger"
+          onClose={() => setConfirmClear(false)}
+          footer={
+            <>
+              <button className="btn btn-secondary" onClick={() => setConfirmClear(false)}>
+                Cancel
+              </button>
+              <button className="btn btn-danger" disabled={clearing} onClick={() => void clearHistory()}>
+                {clearing ? "Clearing…" : "Clear history"}
+              </button>
+            </>
+          }
+        />
+      )}
     </section>
   );
 }

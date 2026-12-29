@@ -30,6 +30,7 @@ export function SettingsView({
   onClearAlerts,
   onRefresh,
   onNotify,
+  onInstallProtection,
 }: {
   status: DaemonStatus | null;
   settings: DaemonSettings | null;
@@ -43,6 +44,8 @@ export function SettingsView({
   onClearAlerts: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onNotify: (message: string, tone?: ToastTone) => void;
+  /** macOS: open the bundled Installer package to (re)install the root daemon. */
+  onInstallProtection?: () => Promise<void>;
 }) {
   const [base, setBase] = useState<DaemonSettings | null>(settings);
   const [draft, setDraft] = useState<DaemonSettings | null>(settings);
@@ -266,6 +269,28 @@ export function SettingsView({
               </div>
             </div>
             <div className="settings-card-body">
+              {status?.capabilities.os === "macos" && onInstallProtection && (
+                <div className="setting-row">
+                  <div>
+                    <div className="setting-label">Background protection (root daemon)</div>
+                    <div className="setting-desc">
+                      {status.capabilities.live_packet_enforcement
+                        ? `Active — ${status.capabilities.backend_name}. Re-run the bundled Installer package to update or repair the privileged daemon (asks for your administrator password).`
+                        : `Not enforcing (${status.capabilities.backend_name}). Install or repair the privileged daemon through the macOS Installer.`}
+                    </div>
+                  </div>
+                  <div className="setting-control">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      onClick={() => void onInstallProtection()}
+                    >
+                      <Icon name="shield" className="icon-sm" />
+                      <span>Update / repair protection…</span>
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="setting-row">
                 <div>
                   <div className="setting-label">Panic mode keeps loopback IPC</div>

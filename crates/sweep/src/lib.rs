@@ -75,38 +75,99 @@ pub fn run_deterministic_sweep(
         });
     }
 
-    // 3. Repeated blocked attempts (beacon / retry bursts) & LOLBin alerts
+    // 3. Repeated blocked attempts, aggregated per application (last 7 days).
+    //     One finding per app with attempt/destination counts instead of one
+    //     row per blocked destination (which flooded the list with dozens of
+    //     near-identical "burst" findings for the same app).
+    const WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+    #[derive(Default)]
+    struct AppBurst {
+        attempts: u64,
+        destinations: std::collections::BTreeSet<String>,
+        latest_dest: String,
+        latest_ts: i64,
+        pid: u32,
+        rule: Option<String>,
+        is_lolbin: bool,
+    }
+    let mut by_app: std::collections::BTreeMap<String, AppBurst> = std::collections::BTreeMap::new();
     for ev in alerts {
-        let lower_name = ev.app_name.to_ascii_lowercase();
-        let is_lolbin = LOLBIN_NAMES.iter().any(|n| *n == lower_name);
-        if ev.dedup_count >= 5 || is_lolbin {
+        if now_ms - ev.ts_ms > WINDOW_MS {
+            continue; // older than a week: age out of the active sweep
+        }
+        let key = if ev.app_name.trim().is_empty() {
+            "Unknown application".to_string()
+        } else {
+            ev.app_name.clone()
+        };
+        let dest = format!(
+            "{}:{}",
+            ev.dest_host.as_deref().unwrap_or(&ev.dest_ip),
+            ev.dest_port
+        );
+        let lump = by_app.entry(key).or_default();
+        lump.attempts = lump.attempts.saturating_add(ev.dedup_count.max(1));
+        lump.destinations.insert(dest.clone());
+        lump.is_lolbin |= LOLBIN_NAMES
+            .iter()
+            .any(|n| *n == ev.app_name.to_ascii_lowercase());
+        if ev.ts_ms >= lump.latest_ts {
+            lump.latest_ts = ev.ts_ms;
+            lump.latest_dest = dest;
+        }
+        lump.pid = if ev.pid != 0 { ev.pid } else { lump.pid };
+        if ev.rule_id.is_some() {
+            lump.rule = ev.rule_id.clone();
+        }
+    }
+    for (app, lump) in by_app {
+        if lump.attempts < 5 && !lump.is_lolbin {
+            continue;
+        }
+        let slug: String = app
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        if lump.is_lolbin {
             findings.push(ThreatFinding {
-                id: format!("sweep-beacon-{}", ev.id.unwrap_or(0)),
-                severity: if is_lolbin { "critical" } else { "high" }.into(),
-                category: if is_lolbin {
-                    "bypass_guard"
-                } else {
-                    "beacon_pattern"
-                }
-                .into(),
-                title: if is_lolbin {
-                    format!("Blocked living-off-the-land tool ({})", ev.app_name)
-                } else {
-                    format!("Repeated blocked connection burst from {}", ev.app_name)
-                },
+                id: format!("sweep-app-{}", slug.trim_matches('-')),
+                severity: "critical".into(),
+                category: "bypass_guard".into(),
+                title: format!("Blocked living-off-the-land tool ({app})"),
                 detail: format!(
-                    "{} (PID {}) attempted {}:{} {} time(s) (rule: {}).",
-                    ev.app_name,
-                    ev.pid,
-                    ev.dest_host.as_deref().unwrap_or(&ev.dest_ip),
-                    ev.dest_port,
-                    ev.dedup_count,
-                    ev.rule_id.as_deref().unwrap_or("default")
+                    "{} was blocked {} time(s) across {} destination(s) in the last 7 days (latest: {}). Rule: {}.",
+                    app,
+                    lump.attempts,
+                    lump.destinations.len(),
+                    lump.latest_dest,
+                    lump.rule.as_deref().unwrap_or("default")
                 ),
-                app_name: ev.app_name.clone(),
-                pid: Some(ev.pid),
+                app_name: app.clone(),
+                pid: if lump.pid != 0 { Some(lump.pid) } else { None },
                 remediation:
                     "Review parent process lineage and consider isolating the parent application bundle."
+                        .into(),
+                ts_ms: now_ms,
+            });
+        } else {
+            findings.push(ThreatFinding {
+                id: format!("sweep-app-{}", slug.trim_matches('-')),
+                severity: "high".into(),
+                category: "beacon_pattern".into(),
+                title: format!("Repeated blocked attempts from {app}"),
+                detail: format!(
+                    "{} was blocked {} time(s) across {} destination(s) in the last 7 days (latest: {}). Rule: {}.",
+                    app,
+                    lump.attempts,
+                    lump.destinations.len(),
+                    lump.latest_dest,
+                    lump.rule.as_deref().unwrap_or("default")
+                ),
+                app_name: app,
+                pid: if lump.pid != 0 { Some(lump.pid) } else { None },
+                remediation:
+                    "Review the app's rules/isolation; clear the blocked history once the cause is resolved."
                         .into(),
                 ts_ms: now_ms,
             });
@@ -205,7 +266,7 @@ mod tests {
         ];
         let alerts = vec![BlockedEvent {
             id: Some(1),
-            ts_ms: 1,
+            ts_ms: Utc::now().timestamp_millis(),
             flow_id: None,
             direction: Direction::Outbound,
             pid: 900,

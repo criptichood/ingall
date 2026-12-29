@@ -66,6 +66,29 @@ fn detect_ingall_system_extension() -> bool {
     false
 }
 
+/// True when a listening socket is reachable from other machines: wildcard
+/// binds (`*`, `0.0.0.0`, `::`) or a globally routable address. Loopback,
+/// link-local (fe80::/10, 169.254/16) and multicast are local-only.
+fn bind_exposed(addr: &str) -> bool {
+    let a = addr.trim_matches(|c| c == '[' || c == ']');
+    if a == "*" || a == "0.0.0.0" || a == "::" {
+        return true;
+    }
+    match a.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => {
+            !(v4.is_loopback() || v4.is_unspecified() || v4.is_link_local() || v4.is_multicast())
+        }
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let first = v6.segments()[0];
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (first & 0xffc0) == 0xfe80)
+        }
+        Err(_) => false,
+    }
+}
+
 impl FirewallBackend for MacOsBackend {
     fn capabilities(&self) -> BackendCapabilities {
         let ne = self.extension_activated;
@@ -314,7 +337,7 @@ impl FirewallBackend for MacOsBackend {
                 .map_err(|e| OsNetError::BackendFailure(format!("failed to invoke lsof: {e}")))?;
 
             let stdout = String::from_utf8_lossy(&out.stdout);
-            let mut ports = Vec::new();
+            let mut ports: Vec<ListeningPort> = Vec::new();
             for line in stdout.lines().skip(1) {
                 let cols: Vec<&str> = line.split_whitespace().collect();
                 if cols.len() < 9 {
@@ -329,18 +352,28 @@ impl FirewallBackend for MacOsBackend {
                             .trim_start_matches('[')
                             .trim_end_matches(']')
                             .to_string();
-                        let exposed = bind_addr == "*"
-                            || bind_addr == "0.0.0.0"
-                            || bind_addr == "::"
-                            || (!bind_addr.starts_with("127.") && bind_addr != "::1");
-                        ports.push(ListeningPort {
-                            protocol: Protocol::Tcp,
-                            bind_addr,
-                            port,
-                            pid,
-                            process_name,
-                            exposed,
-                        });
+                        let exposed = bind_exposed(&bind_addr);
+                        // lsof lists one entry per socket: IPv4 + IPv6 duplicates
+                        // (e.g. Control Center on :5000) collapse to one row per
+                        // (protocol, pid, port); a wildcard binding wins over loopback.
+                        if let Some(existing) = ports
+                            .iter_mut()
+                            .find(|p| p.port == port && p.pid == pid && p.protocol == Protocol::Tcp)
+                        {
+                            if exposed && !existing.exposed {
+                                existing.exposed = true;
+                                existing.bind_addr = bind_addr;
+                            }
+                        } else {
+                            ports.push(ListeningPort {
+                                protocol: Protocol::Tcp,
+                                bind_addr,
+                                port,
+                                pid,
+                                process_name: process_name.clone(),
+                                exposed,
+                            });
+                        }
                     }
                 }
             }
