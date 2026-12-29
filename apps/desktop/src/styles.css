@@ -4326,8 +4326,10 @@ button.usage-item:hover {
   box-shadow: inset 2px 0 0 var(--warn);
 }
 
-/* ---- Responsive: usage columns ---- */
-@media (max-width: 1280px) {
+/* ---- Responsive: usage columns ----
+   Keep the 4-column grid down to 860px (fractional widths) so the dashboard
+   stays a single screen; only very narrow windows reflow and scroll. */
+@media (max-width: 860px) {
   .usage-columns {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -4340,8 +4342,26 @@ button.usage-item:hover {
   .usage-col:nth-child(4) {
     border-left: 1px solid var(--border);
   }
+  .view[data-view="dashboard"] .view-scroll {
+    overflow-y: auto;
+  }
+  .view[data-view="dashboard"] .usage-panel,
+  .view[data-view="dashboard"] .usage-bars-panel {
+    flex: 0 0 auto;
+  }
+  .view[data-view="dashboard"] .usage-bars-panel {
+    height: 300px;
+  }
+  .view[data-view="dashboard"] .usage-col-body.usage-list-body {
+    flex: 0 0 auto;
+    height: 280px;
+    max-height: 280px;
+  }
+  .view[data-view="dashboard"] .usage-summary-body {
+    flex: 0 0 auto;
+  }
 }
-@media (max-width: 980px) {
+@media (max-width: 760px) {
   .usage-columns {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -4695,21 +4715,132 @@ button.usage-item-more:hover {
   border-left: 1px solid var(--border-strong);
 }
 
-/* ---- Dashboard usage bar chart (replaces the unreadable 24h waveform) ---- */
+/* ---- Dashboard: single-view layout, responsive flex panels ---- */
+.view[data-view="dashboard"] .view-scroll {
+  overflow: hidden;
+  padding: 14px 20px 16px;
+  gap: 10px;
+}
+.view[data-view="dashboard"] .view-scroll > * {
+  flex-shrink: 1;
+}
+.view[data-view="dashboard"] .view-scroll > .page-head {
+  flex: 0 0 auto;
+}
+.usage-view .page-head .page-sub {
+  margin-top: 0;
+}
+.usage-columns {
+  grid-template-columns: minmax(150px, 0.78fr) minmax(0, 1.18fr) minmax(0, 1.05fr) minmax(0, 0.82fr);
+}
+.view[data-view="dashboard"] .usage-panel {
+  flex: 1.5 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.usage-panel-head {
+  flex: 0 0 auto;
+}
+.usage-columns {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.usage-col {
+  min-height: 0;
+  overflow: hidden;
+}
+.usage-col-head {
+  flex: 0 0 auto;
+}
+.usage-col-body.usage-list-body {
+  flex: 1 1 auto;
+  height: auto;
+  max-height: none;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+.usage-summary-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  justify-content: center;
+  padding-top: 0;
+}
+.usage-donut {
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+}
+.usage-list-body .usage-item-more {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--surface-1);
+}
+.usage-list-body .usage-item-more:hover {
+  background: var(--surface-hover);
+}
+
+/* ---- Dashboard chart color palette picker ---- */
+.palette-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+}
+.palette-dot {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  padding: 0;
+  transition: transform var(--transition), border-color var(--transition);
+}
+.palette-dot i {
+  flex: 1 1 50%;
+  height: 100%;
+}
+.palette-dot:hover {
+  transform: translateY(-1px);
+}
+.palette-dot.is-active {
+  border-color: var(--text-1);
+  box-shadow: 0 0 0 2px var(--surface-1), 0 0 0 3px var(--accent-border);
+}
+
+/* ---- Dashboard usage-by-application bar chart (icons on top) ---- */
 .usage-bars-panel {
   overflow: visible;
 }
+.view[data-view="dashboard"] .usage-bars-panel {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+}
 .usage-bars-panel .panel-head {
-  margin-bottom: 4px;
+  margin-bottom: 0;
+  flex: 0 0 auto;
 }
 .usage-bars {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   align-items: stretch;
-  gap: 8px;
-  height: 252px;
-  padding: 38px 4px 2px;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 52px 2px 0;
   border-top: 1px solid var(--border);
-  margin-top: 8px;
 }
 .usage-bar-col {
   position: relative;
@@ -4718,11 +4849,11 @@ button.usage-item-more:hover {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 7px;
+  gap: 4px;
   height: 100%;
   padding: 0 2px 4px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 10px 10px 4px 4px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -4738,11 +4869,21 @@ button.usage-item-more:hover {
 .usage-bar-col:disabled {
   cursor: default;
 }
+.usage-bar-label {
+  order: 0;
+  flex: 0 0 auto;
+  width: 100%;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 .usage-bar-track {
+  order: 1;
   position: relative;
   flex: 1 1 auto;
   width: 100%;
-  max-width: 46px;
+  max-width: 44px;
   min-height: 0;
   border-bottom: 1px solid var(--border-strong);
 }
@@ -4752,7 +4893,7 @@ button.usage-item-more:hover {
   left: 50%;
   transform: translateX(-50%);
   width: 100%;
-  max-width: 34px;
+  max-width: 32px;
   display: flex;
   flex-direction: column;
   border-radius: 6px 6px 2px 2px;
@@ -4767,18 +4908,10 @@ button.usage-item-more:hover {
   flex: 0 0 auto;
 }
 .usage-bar-seg.is-down {
-  background: var(--accent);
+  background: var(--u-down, var(--accent));
 }
 .usage-bar-seg.is-up {
-  background: var(--ok);
-}
-.usage-bar-label {
-  flex: 0 0 auto;
-  width: 100%;
-  height: 26px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  background: var(--u-up, var(--ok));
 }
 .usage-bar-other {
   width: 24px;
@@ -4810,7 +4943,7 @@ button.usage-item-more:hover {
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
-  z-index: 5;
+  z-index: 8;
 }
 .usage-bar-col:hover .usage-bar-tip,
 .usage-bar-col:focus-visible .usage-bar-tip {

@@ -21,6 +21,31 @@ const RANGE_OPTIONS = [
 
 const shortDateFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 
+interface ChartPalette {
+  id: string;
+  name: string;
+  down: string;
+  up: string;
+}
+
+/** Curated chart palettes: download = primary, upload = secondary. */
+const PALETTES: ChartPalette[] = [
+  { id: "indigo", name: "Indigo / Cyan", down: "#6d7dfa", up: "#22d3ee" },
+  { id: "sunset", name: "Amber / Coral", down: "#f59e0b", up: "#fb7185" },
+  { id: "teal", name: "Teal / Lime", down: "#14b8a6", up: "#a3e635" },
+  { id: "orchid", name: "Violet / Pink", down: "#a78bfa", up: "#f472b6" },
+];
+const PALETTE_STORAGE_KEY = "ingall.usagePalette";
+const loadPaletteId = (): string => {
+  try {
+    const saved = window.localStorage.getItem(PALETTE_STORAGE_KEY);
+    if (saved && PALETTES.some((p) => p.id === saved)) return saved;
+  } catch {
+    /* localStorage unavailable */
+  }
+  return "indigo";
+};
+
 export interface UsageAppRow {
   appId: string;
   appName: string;
@@ -69,6 +94,16 @@ export function UsageView({
   const [expandHosts, setExpandHosts] = useState(false);
   const [menu, setMenu] = useState<UsageMenu | null>(null);
   const [detailApp, setDetailApp] = useState<UsageAppRow | null>(null);
+  const [paletteId, setPaletteId] = useState<string>(() => loadPaletteId());
+  const palette = PALETTES.find((p) => p.id === paletteId) ?? PALETTES[0];
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PALETTE_STORAGE_KEY, paletteId);
+    } catch {
+      /* ignore */
+    }
+  }, [paletteId]);
 
   useEffect(() => {
     setSelectedApp(null);
@@ -256,7 +291,7 @@ export function UsageView({
       name: key === "tcp" ? "TCP" : key === "udp" ? "UDP" : key.toUpperCase(),
       desc: key === "tcp" ? "Stream traffic" : key === "udp" ? "Datagrams" : "Other",
       bytes,
-      color: key === "udp" ? "var(--violet)" : "var(--accent)",
+      color: key === "udp" ? "var(--u-up)" : "var(--u-down)",
     }));
     return rows.sort((a, b) => b.bytes - a.bytes);
   }, [filtered]);
@@ -298,7 +333,13 @@ export function UsageView({
   const selectedAppRow = selectedApp ? appRows.find((r) => r.appId === selectedApp) : null;
 
   return (
-    <section className="view is-active" data-view={viewKey} aria-label="Data usage">
+    <section
+      className="view is-active usage-view"
+      data-view={viewKey}
+      data-palette={palette.id}
+      style={{ "--u-down": palette.down, "--u-up": palette.up } as React.CSSProperties}
+      aria-label="Data usage"
+    >
       <div className="view-scroll">
         <div className="page-head page-head-compact">
           <div>
@@ -307,6 +348,22 @@ export function UsageView({
             </p>
           </div>
           <div className="page-actions">
+            <div className="palette-picker" role="group" aria-label="Chart color palette">
+              {PALETTES.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`palette-dot ${paletteId === p.id ? "is-active" : ""}`}
+                  title={`${p.name} colors`}
+                  aria-label={`${p.name} palette`}
+                  aria-pressed={paletteId === p.id}
+                  onClick={() => setPaletteId(p.id)}
+                >
+                  <i style={{ background: p.down }} />
+                  <i style={{ background: p.up }} />
+                </button>
+              ))}
+            </div>
             <div className="seg" role="tablist" aria-label="Usage range">
               {RANGE_OPTIONS.map((opt) => (
                 <button
@@ -368,7 +425,7 @@ export function UsageView({
                       cy="70"
                       r={donutR}
                       fill="none"
-                      stroke="var(--accent)"
+                      stroke="var(--u-down)"
                       strokeWidth="15"
                       strokeDasharray={`${downLen} ${donutC - downLen}`}
                       transform="rotate(-90 70 70)"
@@ -378,7 +435,7 @@ export function UsageView({
                       cy="70"
                       r={donutR}
                       fill="none"
-                      stroke="var(--ok)"
+                      stroke="var(--u-up)"
                       strokeWidth="15"
                       strokeDasharray={`${upLen} ${donutC - upLen}`}
                       strokeDashoffset={-downLen}
@@ -395,14 +452,14 @@ export function UsageView({
                 <div className="usage-legend">
                   <div className="usage-legend-row">
                     <span className="legend-item">
-                      <i className="legend-swatch swatch-accent" />
+                      <i className="legend-swatch" style={{ background: "var(--u-down)" }} />
                       Downloaded
                     </span>
                     <strong>{downText}</strong>
                   </div>
                   <div className="usage-legend-row">
                     <span className="legend-item">
-                      <i className="legend-swatch swatch-ok" />
+                      <i className="legend-swatch" style={{ background: "var(--u-up)" }} />
                       Uploaded
                     </span>
                     <strong>{upText}</strong>
@@ -411,7 +468,7 @@ export function UsageView({
                 <div className="usage-mini-bars">
                   <div className="usage-mini-bar">
                     <div className="usage-mini-track">
-                      <i style={{ height: "100%", background: "var(--accent)" }} />
+                      <i style={{ height: "100%", background: "var(--u-down)" }} />
                     </div>
                     <div className="usage-mini-label">Down</div>
                     <div className="usage-mini-val mono">{downParts[0]}</div>
@@ -419,7 +476,7 @@ export function UsageView({
                   </div>
                   <div className="usage-mini-bar">
                     <div className="usage-mini-track">
-                      <i style={{ height: `${upRatio}%`, background: "var(--ok)" }} />
+                      <i style={{ height: `${upRatio}%`, background: "var(--u-up)" }} />
                     </div>
                     <div className="usage-mini-label">Up</div>
                     <div className="usage-mini-val mono">{upParts[0]}</div>
@@ -455,7 +512,7 @@ export function UsageView({
                         <i
                           style={{
                             width: `${clamp((r.total / maxApp) * 100, 3, 100)}%`,
-                            background: "var(--accent)",
+                            background: "var(--u-down)",
                           }}
                         />
                       </span>
@@ -622,11 +679,11 @@ export function UsageView({
             </div>
             <div className="chart-legend chart-legend-inline">
               <span className="legend-item">
-                <i className="legend-swatch swatch-accent" />
+                <i className="legend-swatch" style={{ background: "var(--u-down)" }} />
                 Download
               </span>
               <span className="legend-item">
-                <i className="legend-swatch swatch-ok" />
+                <i className="legend-swatch" style={{ background: "var(--u-up)" }} />
                 Upload
               </span>
             </div>
@@ -656,6 +713,15 @@ export function UsageView({
                         ↓ {formatBytes(row.down)} · ↑ {formatBytes(row.up)}
                       </span>
                     </span>
+                    <span className="usage-bar-label">
+                      {isOther ? (
+                        <span className="usage-bar-other" aria-hidden="true">
+                          <Icon name="grid" className="icon-sm" />
+                        </span>
+                      ) : (
+                        <AppIcon name={row.name} path={appIconPath(apps, row.appId!, row.name)} size="is-sm" />
+                      )}
+                    </span>
                     <span className="usage-bar-track">
                       <span className="usage-bar-stack" style={{ height: `${heightPct.toFixed(1)}%` }}>
                         {row.up > 0 && (
@@ -671,15 +737,6 @@ export function UsageView({
                           />
                         )}
                       </span>
-                    </span>
-                    <span className="usage-bar-label">
-                      {isOther ? (
-                        <span className="usage-bar-other" aria-hidden="true">
-                          <Icon name="grid" className="icon-sm" />
-                        </span>
-                      ) : (
-                        <AppIcon name={row.name} path={appIconPath(apps, row.appId!, row.name)} size="is-sm" />
-                      )}
                     </span>
                   </button>
                 );
