@@ -1,0 +1,30 @@
+[package]
+name = "ingall-desktop-tauri"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.23"
+ingall-core = { path = "../../../crates/core" }
+ingall-geoip = { path = "../../../crates/geoip" }
+plist = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+tokio = { version = "1", features = ["net", "io-util", "sync"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+  "NSBitmapImageRep",
+  "NSGraphics",
+  "NSGraphicsContext",
+  "NSImage",
+  "NSImageRep",
+  "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3", features = ["NSData", "NSDictionary", "NSGeometry", "NSString"] }

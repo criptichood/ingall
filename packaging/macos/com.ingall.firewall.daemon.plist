@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ingall.firewall.daemon</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Library/Application Support/Ingall/bin/ingalld</string>
+        <string>--socket</string>
+        <string>/tmp/ingalld.sock</string>
+        <string>--db</string>
+        <string>/Library/Application Support/Ingall/ingall.db</string>
+        <string>--backend</string>
+        <string>auto</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>INGALL_OPERATOR_UID</key>
+        <string>501</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Library/Logs/Ingall/ingalld.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Library/Logs/Ingall/ingalld.err.log</string>
+</dict>
+</plist>

@@ -1,0 +1,10 @@
+/target/
+apps/desktop/node_modules/
+apps/desktop/dist/
+apps/desktop/src-tauri/target/
+native/macos-extension/.build/
+.DS_Store
+*.db
+*.db-wal
+*.db-shm
+*.sock

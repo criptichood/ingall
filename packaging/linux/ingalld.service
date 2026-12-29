@@ -1,0 +1,23 @@
+[Unit]
+Description=Ingall Firewall Control-Plane Daemon
+After=network-pre.target
+Before=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/ingall/ingalld --socket /run/ingall/ingalld.sock --db /var/lib/ingall/ingall.db --backend linux
+Restart=always
+RestartSec=2
+RuntimeDirectory=ingall
+RuntimeDirectoryMode=0750
+StateDirectory=ingall
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_PERFMON
+AmbientCapabilities=CAP_BPF CAP_NET_ADMIN CAP_PERFMON
+
+[Install]
+WantedBy=multi-user.target

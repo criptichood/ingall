@@ -1,0 +1,45 @@
+# DISABLED (macOS enforcement work paused; Linux/Windows backends not yet verified on real hosts).
+# Re-enable by renaming this file back to ci.yml once cross-platform testing resumes.
+# The workflow runs `cargo test --workspace` + UI build on macos/ubuntu/windows.
+name: Ingall CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Unified SemVer
+        shell: bash
+        run: bash scripts/check-versions.sh
+
+      - name: Rust Workspace Tests
+        run: cargo test --workspace
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Desktop UI Typecheck & Build
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: macOS Swift Network Extension Selftest
+        if: runner.os == 'macOS'
+        working-directory: native/macos-extension
+        run: |
+          swift build
+          swift run ingall-filter-selftest

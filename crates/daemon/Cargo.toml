@@ -1,0 +1,29 @@
+[package]
+name = "ingall-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ingalld"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+ingall-core = { path = "../core" }
+ingall-geoip = { path = "../geoip" }
+ingall-osnet = { path = "../osnet" }
+ingall-storage = { path = "../storage" }
+ingall-sweep = { path = "../sweep" }
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_Threading"] }
