@@ -21,7 +21,13 @@ const BUNDLED_TOOLS = [
   },
 ];
 
-export function McpView({ onNotify }: { onNotify: (message: string, tone?: ToastTone) => void }) {
+export function McpView({
+  onNotify,
+  onOpenLogs,
+}: {
+  onNotify: (message: string, tone?: ToastTone) => void;
+  onOpenLogs?: () => void;
+}) {
   return (
     <section className="view is-active" data-view="mcp" aria-label="MCP access">
       <div className="view-scroll mcp-view">
@@ -29,7 +35,8 @@ export function McpView({ onNotify }: { onNotify: (message: string, tone?: Toast
           <div>
             <p className="page-sub" style={{ marginTop: 0 }}>
               Connect your own local MCP agent to read posture data, scan network activity, and manage rules.
-              Access is off by default and only exists while a timed grant is active.
+              Access is off by default, requires a named grant created here, and only exists while that grant is
+              active and not suspended.
             </p>
           </div>
         </div>
@@ -57,7 +64,7 @@ export function McpView({ onNotify }: { onNotify: (message: string, tone?: Toast
           </div>
         </div>
 
-        <McpAccessCard onNotify={onNotify} />
+        <McpAccessCard onNotify={onNotify} onOpenLogs={onOpenLogs} />
       </div>
     </section>
   );

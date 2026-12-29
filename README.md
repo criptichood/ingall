@@ -61,9 +61,9 @@ The complete write-up lives in [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
 
 ## Local agent access (MCP)
 
-The **MCP access** page can start a temporary MCP endpoint on `127.0.0.1` with a random bearer token and a chosen expiry (15 minutes up to 30 days, or a custom duration). The listener stops automatically when the grant expires or is revoked. Four grouped tools expose status/diagnostics (`ingall_status`), rule list/create/toggle/delete (`ingall_rules`), app list/isolate/restore (`ingall_apps`), and network flows, ports, alerts, threat sweep, connection posture or a combined scan (`ingall_network`). Timezone changes stay in the UI with the native administrator prompt.
+The **MCP access** page can start a temporary MCP endpoint on `127.0.0.1` with a named grant, a random bearer token, and a chosen expiry (15 minutes up to 30 days, or a custom duration). The listener stops automatically when the grant expires or is revoked. Four grouped tools expose status/diagnostics (`ingall_status`), rule list/create/toggle/delete (`ingall_rules`), app list/isolate/restore (`ingall_apps`), and network flows, ports, alerts, threat sweep, connection posture or a combined scan (`ingall_network`). Timezone changes stay in the UI with the native administrator prompt.
 
-Security: token required on every request, browser origins rejected, in-memory token only, per-agent sessions listed with individual suspend/resume, and an in-memory audit log of tool calls. No cloud AI client is embedded; point your own local agent at the endpoint and token shown in Settings.
+Security: MCP is off by default and can only be enabled from the app UI; there is no CLI flag, URL handler, or background trigger. Every request needs the bearer token (256-bit random, memory only, constant-time compare), Host must be localhost/127.0.0.1, browser origins are rejected, and responses are marked no-store. Grants can be suspended globally or revoked; suspending an agent session also blocks new initialize attempts with that token until resumed or revoked. Each named grant records which reported client ran which action in the **Logs → MCP activity** view (rule changes, scans, posture checks, denials, session events), and diagnostics export includes the audit. Audit data is in-memory for the current app session. No cloud AI client is embedded.
 
 ## Development
 

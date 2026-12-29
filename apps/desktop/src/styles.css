@@ -5878,3 +5878,66 @@ button.usage-col-footer .usage-more-icon {
     width: 100%;
   }
 }
+
+/* MCP grant naming and suspension */
+.mcp-name-field {
+  width: 280px;
+}
+.mcp-active-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mcp-list-note {
+  margin-top: 4px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+@media (max-width: 900px) {
+  .mcp-name-field {
+    width: 100%;
+  }
+}
+
+/* Logs: MCP activity tab and table */
+.logs-panel-head {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.logs-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mcp-log-viewer {
+  padding: 0;
+  background: var(--surface-2);
+}
+.mcp-log-table {
+  min-width: 860px;
+}
+.mcp-log-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-2);
+}
+.mcp-log-table tbody td {
+  vertical-align: top;
+}
+.mcp-log-table tbody td:last-child {
+  min-width: 260px;
+  white-space: normal;
+  color: var(--text-2);
+}
+@media (max-width: 900px) {
+  .logs-search {
+    width: 100%;
+  }
+  .logs-toolbar {
+    width: 100%;
+  }
+}

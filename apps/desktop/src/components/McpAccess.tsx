@@ -4,6 +4,7 @@ import {
   mcpDisable,
   mcpEnable,
   mcpStatus,
+  mcpSuspendAccess,
   mcpSuspendSession,
 } from "../api";
 import { Icon, Modal, copyText, formatClock, formatRelative } from "../ui";
@@ -30,10 +31,13 @@ function formatRemaining(ms: number): string {
 
 export function McpAccessCard({
   onNotify,
+  onOpenLogs,
 }: {
   onNotify: (message: string, tone?: ToastTone) => void;
+  onOpenLogs?: () => void;
 }) {
   const [status, setStatus] = useState<McpStatus | null>(null);
+  const [grantName, setGrantName] = useState("");
   const [duration, setDuration] = useState("3600");
   const [customMinutes, setCustomMinutes] = useState("90");
   const [busy, setBusy] = useState(false);
@@ -104,6 +108,11 @@ export function McpAccessCard({
 
   const enable = async () => {
     if (busy) return;
+    const cleanName = grantName.trim();
+    if (!cleanName) {
+      setError("Enter a name for this grant so you can identify which agent uses it.");
+      return;
+    }
     const secs = duration === "custom" ? Math.round(Number(customMinutes) * 60) : Number(duration);
     if (!Number.isFinite(secs) || secs < 60) {
       setError("Enter at least 1 minute.");
@@ -116,9 +125,9 @@ export function McpAccessCard({
     setBusy(true);
     setError(null);
     try {
-      const next = await mcpEnable(secs);
+      const next = await mcpEnable(cleanName, secs);
       setStatus(next);
-      onNotify(`MCP access enabled for ${formatRemaining(secs * 1000)}`, "ok");
+      onNotify(`MCP grant '${cleanName}' enabled for ${formatRemaining(secs * 1000)}`, "ok");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
@@ -137,6 +146,22 @@ export function McpAccessCard({
       setStatus(next);
       setConfirmStop(false);
       onNotify("MCP access revoked", "ok");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleAccess = async (suspended: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await mcpSuspendAccess(suspended);
+      setStatus(next);
+      onNotify(suspended ? "MCP access suspended" : "MCP access resumed", suspended ? "warn" : "ok");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
@@ -174,6 +199,19 @@ export function McpAccessCard({
         {!status?.active ? (
           <>
             <div className="mcp-enable-row">
+              <label className="field mcp-duration-field mcp-name-field">
+                <span className="field-label">Grant name (required)</span>
+                <input
+                  className="input"
+                  type="text"
+                  maxLength={64}
+                  placeholder="e.g. Claude Code on laptop"
+                  autoComplete="off"
+                  value={grantName}
+                  onChange={(e) => setGrantName(e.target.value)}
+                  aria-label="MCP grant name"
+                />
+              </label>
               <label className="field mcp-duration-field">
                 <span className="field-label">Access duration</span>
                 <select
@@ -203,32 +241,58 @@ export function McpAccessCard({
                   />
                 </label>
               )}
-              <button className="btn btn-primary" disabled={busy} onClick={() => void enable()}>
+              <button
+                className="btn btn-primary"
+                disabled={busy || !grantName.trim()}
+                onClick={() => void enable()}
+              >
                 <Icon name="play" className="icon-sm" />
                 <span>{busy ? "Enabling…" : "Enable MCP access"}</span>
               </button>
             </div>
             <div className="mcp-security-note">
-              Binds to 127.0.0.1 only. Each grant gets a random bearer token held in memory, expires automatically
-              at the chosen time, and stops accepting connections when revoked or expired. Browser origins are
-              rejected and every agent session and tool call is audited.
+              MCP can only be enabled from this page; there is no auto-enable path, CLI flag, URL handler, or
+              network trigger. Binds to 127.0.0.1 only with a random in-memory bearer token, rejects browser
+              origins, validates the Host header, and stops accepting connections when revoked or expired. Each
+              named grant records agent sessions and tool calls in an audit log.
             </div>
           </>
         ) : (
           <>
             <div className="mcp-active-bar">
               <div className="mcp-expiry">
-                <span className="status-dot status-ok" />
+                <span className={`status-dot ${status.suspended ? "status-warn" : "status-ok"}`} />
                 <span>
-                  Access active · expires in <strong className="mono">{formatRemaining(remainingMs)}</strong>
+                  <strong>{status.grantName || "Unnamed grant"}</strong> ·{" "}
+                  {status.suspended ? "suspended" : "active"} · expires in{" "}
+                  <strong className="mono">{formatRemaining(remainingMs)}</strong>
                   {status.expiresAtMs ? ` (${new Date(status.expiresAtMs).toLocaleTimeString()})` : ""}
                 </span>
               </div>
-              <button className="btn btn-sm btn-danger-soft" disabled={busy} onClick={() => setConfirmStop(true)}>
-                <Icon name="lock" className="icon-sm" />
-                <span>Stop and revoke token</span>
-              </button>
+              <div className="mcp-active-actions">
+                <button
+                  className="btn btn-sm btn-secondary"
+                  disabled={busy}
+                  onClick={() => void toggleAccess(!status.suspended)}
+                >
+                  <Icon name={status.suspended ? "play" : "pause"} className="icon-sm" />
+                  <span>{status.suspended ? "Resume access" : "Suspend access"}</span>
+                </button>
+                <button className="btn btn-sm btn-danger-soft" disabled={busy} onClick={() => setConfirmStop(true)}>
+                  <Icon name="lock" className="icon-sm" />
+                  <span>Stop and revoke token</span>
+                </button>
+              </div>
             </div>
+            {status.suspended && (
+              <div className="notice notice-warn">
+                <Icon name="pause" className="icon-sm" />
+                <div>
+                  Access is suspended. Existing sessions and new initialization attempts are rejected until you
+                  resume or revoke this grant.
+                </div>
+              </div>
+            )}
 
             <div className="mcp-cred-grid">
               <div className="mcp-cred">
@@ -282,6 +346,9 @@ export function McpAccessCard({
                   <span className="mcp-cred-label">Connected agent sessions</span>
                   <span className="muted">{status.sessions.length}</span>
                 </div>
+                <div className="mcp-list-note">
+                  Client names are reported by the connecting agent; compare them with the grant name above.
+                </div>
                 {status.sessions.length === 0 ? (
                   <div className="mcp-empty">No agent has initialized against this token yet.</div>
                 ) : (
@@ -312,20 +379,27 @@ export function McpAccessCard({
               </div>
               <div className="mcp-list-block">
                 <div className="section-label-row">
-                  <span className="mcp-cred-label">Audit log</span>
-                  <span className="muted">in-memory</span>
+                  <span className="mcp-cred-label">Recent activity</span>
+                  {onOpenLogs ? (
+                    <button className="btn btn-xs btn-ghost" onClick={onOpenLogs}>
+                      Open full log
+                    </button>
+                  ) : (
+                    <span className="muted">in-memory</span>
+                  )}
                 </div>
                 {status.audit.length === 0 ? (
                   <div className="mcp-empty">No MCP activity recorded yet.</div>
                 ) : (
                   <div className="mcp-audit-list">
-                    {status.audit.slice(0, 20).map((a, i) => (
+                    {status.audit.slice(0, 8).map((a, i) => (
                       <div className="mcp-audit-row" key={`${a.tsMs}-${i}`}>
                         <span className="mono muted">{formatClock(a.tsMs)}</span>
                         <span className={`badge ${a.ok ? "badge-ok" : "badge-danger"}`}>
                           {a.ok ? "ok" : "denied"}
                         </span>
                         <span className="mcp-audit-tool">
+                          {a.grantName ? `[${a.grantName}] ` : ""}
                           {a.clientName ? `${a.clientName} · ` : ""}
                           {a.tool}
                         </span>

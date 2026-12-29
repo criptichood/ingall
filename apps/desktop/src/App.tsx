@@ -142,6 +142,7 @@ export function App() {
   const [locationBusy, setLocationBusy] = useState(false);
   const [locationUpdatedAt, setLocationUpdatedAt] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [logsSource, setLogsSource] = useState<"daemon" | "mcp">("daemon");
 
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
@@ -632,7 +633,10 @@ export function App() {
       label: VIEW_TITLES[v],
       icon: NAV_ICONS[v],
       hint: "View",
-      run: () => setView(v),
+      run: () => {
+        if (v === "logs") setLogsSource("daemon");
+        setView(v);
+      },
     }));
     const actions: CommandItem[] = [
       {
@@ -857,7 +861,10 @@ export function App() {
                         className={`nav-item ${view === v ? "is-active" : ""}`}
                         aria-current={view === v ? "page" : undefined}
                         title={VIEW_TITLES[v]}
-                        onClick={() => setView(v)}
+                        onClick={() => {
+                          if (v === "logs") setLogsSource("daemon");
+                          setView(v);
+                        }}
                       >
                         <Icon name={NAV_ICONS[v]} />
                         <span className="nav-label">{VIEW_TITLES[v]}</span>
@@ -1210,11 +1217,20 @@ export function App() {
                 <LogsView
                   status={status}
                   diagnostics={diagnostics}
+                  initialSource={logsSource}
                   onRefresh={refresh}
                   onNotify={notify}
                 />
               )}
-              {view === "mcp" && <McpView onNotify={notify} />}
+              {view === "mcp" && (
+                <McpView
+                  onNotify={notify}
+                  onOpenLogs={() => {
+                    setLogsSource("mcp");
+                    setView("logs");
+                  }}
+                />
+              )}
               {view === "settings" && (
                 <SettingsView
                   status={status}
@@ -1230,7 +1246,10 @@ export function App() {
                   onRefresh={refresh}
                   onNotify={notify}
                   onInstallProtection={status?.capabilities.os === "macos" ? enableProtection : undefined}
-                  onOpenLogs={() => setView("logs")}
+                  onOpenLogs={() => {
+                    setLogsSource("daemon");
+                    setView("logs");
+                  }}
                 />
               )}
             </main>

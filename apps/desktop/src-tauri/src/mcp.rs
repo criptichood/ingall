@@ -5,9 +5,12 @@
 //!   and stops automatically when the grant expires or is revoked.
 //! - Every request requires `Authorization: Bearer <random token>`, compared in
 //!   constant time. Tokens live in memory only and are never written to disk.
+//! - Grants must be named by the user before a token is generated.
 //! - Requests with an `Origin` header are rejected (blocks browser/webpage use).
-//! - Sessions created by `initialize` are tracked per client and can be
-//!   suspended individually; tool calls are recorded in an in-memory audit log.
+//! - Host headers must target localhost/127.0.0.1; responses are no-store.
+//! - Access can be suspended globally, and suspending any agent session blocks
+//!   new initialize attempts with the same token until resumed or revoked.
+//! - Tool calls and lifecycle events are recorded in an in-memory audit log.
 
 use crate::{collect_local_location, send_daemon_command};
 use base64::Engine as _;
@@ -24,21 +27,24 @@ use tokio::net::{TcpListener, TcpStream};
 
 const MCP_PREFERRED_PORT: u16 = 47123;
 const MCP_MAX_AUDIT: usize = 120;
-const MCP_MAX_SESSIONS: usize = 50;
+const MCP_MAX_SESSIONS: usize = 20;
 const MCP_MAX_DURATION_SECS: u64 = 30 * 24 * 3600;
 
 #[derive(Debug, Clone)]
 struct McpGrant {
+    name: String,
     token: String,
     created_at_ms: u64,
     expires_at_ms: u64,
     duration_secs: u64,
+    suspended: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpSessionView {
     session_id: String,
+    grant_name: String,
     client_name: String,
     client_version: String,
     connected_at_ms: u64,
@@ -52,6 +58,7 @@ pub struct McpSessionView {
 #[serde(rename_all = "camelCase")]
 pub struct McpAuditEntry {
     ts_ms: u64,
+    grant_name: Option<String>,
     session_id: Option<String>,
     client_name: Option<String>,
     tool: String,
@@ -63,6 +70,8 @@ pub struct McpAuditEntry {
 #[serde(rename_all = "camelCase")]
 pub struct McpStatus {
     active: bool,
+    grant_name: Option<String>,
+    suspended: bool,
     endpoint: Option<String>,
     token: Option<String>,
     port: Option<u16>,
@@ -137,22 +146,25 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-fn prune_grant(st: &mut McpState) {
-    let now = now_ms();
-    if let Some(grant) = &st.grant {
-        if now >= grant.expires_at_ms {
-            st.grant = None;
-            st.audit.push_front(McpAuditEntry {
-                ts_ms: now,
-                session_id: None,
-                client_name: None,
-                tool: "token_expired".into(),
-                detail: "MCP access expired automatically".into(),
-                ok: true,
-            });
-            st.audit.truncate(MCP_MAX_AUDIT);
-        }
-    }
+fn push_audit_entry(
+    st: &mut McpState,
+    grant_name: Option<String>,
+    session_id: Option<String>,
+    client_name: Option<String>,
+    tool: &str,
+    detail: String,
+    ok: bool,
+) {
+    st.audit.push_front(McpAuditEntry {
+        ts_ms: now_ms(),
+        grant_name,
+        session_id,
+        client_name,
+        tool: tool.to_string(),
+        detail,
+        ok,
+    });
+    st.audit.truncate(MCP_MAX_AUDIT);
 }
 
 fn push_audit(
@@ -163,39 +175,65 @@ fn push_audit(
     detail: String,
     ok: bool,
 ) {
-    st.audit.push_front(McpAuditEntry {
-        ts_ms: now_ms(),
-        session_id,
-        client_name,
-        tool: tool.to_string(),
-        detail,
-        ok,
-    });
-    st.audit.truncate(MCP_MAX_AUDIT);
+    let grant_name = st.grant.as_ref().map(|g| g.name.clone());
+    push_audit_entry(st, grant_name, session_id, client_name, tool, detail, ok);
+}
+
+fn prune_grant(st: &mut McpState) {
+    let now = now_ms();
+    let expired = st
+        .grant
+        .as_ref()
+        .map(|g| now >= g.expires_at_ms)
+        .unwrap_or(false);
+    if expired {
+        let grant_name = st.grant.as_ref().map(|g| g.name.clone());
+        st.grant = None;
+        push_audit_entry(
+            st,
+            grant_name,
+            None,
+            None,
+            "token_expired",
+            "MCP access expired automatically".into(),
+            true,
+        );
+    }
 }
 
 fn build_status_locked(st: &mut McpState) -> McpStatus {
     prune_grant(st);
     let now = now_ms();
-    let (active, endpoint, token, enabled_at_ms, expires_at_ms, remaining_secs, duration_secs) =
-        if let Some(g) = &st.grant {
-            let endpoint = st
-                .port
-                .map(|p| format!("http://127.0.0.1:{p}/mcp"));
-            (
-                true,
-                endpoint,
-                Some(g.token.clone()),
-                Some(g.created_at_ms),
-                Some(g.expires_at_ms),
-                Some(g.expires_at_ms.saturating_sub(now) / 1000),
-                Some(g.duration_secs),
-            )
-        } else {
-            (false, None, None, None, None, None, None)
-        };
+    let (
+        active,
+        grant_name,
+        suspended,
+        endpoint,
+        token,
+        enabled_at_ms,
+        expires_at_ms,
+        remaining_secs,
+        duration_secs,
+    ) = if let Some(g) = &st.grant {
+        let endpoint = st.port.map(|p| format!("http://127.0.0.1:{p}/mcp"));
+        (
+            true,
+            Some(g.name.clone()),
+            g.suspended,
+            endpoint,
+            Some(g.token.clone()),
+            Some(g.created_at_ms),
+            Some(g.expires_at_ms),
+            Some(g.expires_at_ms.saturating_sub(now) / 1000),
+            Some(g.duration_secs),
+        )
+    } else {
+        (false, None, false, None, None, None, None, None, None)
+    };
     McpStatus {
         active,
+        grant_name,
+        suspended,
         endpoint,
         token,
         port: st.port,
@@ -213,20 +251,48 @@ fn status() -> McpStatus {
     build_status_locked(&mut st)
 }
 
+fn validate_grant_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("Give this MCP grant a name so you can identify it later.".to_string());
+    }
+    if name.chars().count() > 64 {
+        return Err("Grant name must be 64 characters or fewer.".to_string());
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err("Grant name contains invalid characters.".to_string());
+    }
+    Ok(name.to_string())
+}
+
 #[tauri::command]
-pub async fn mcp_enable(duration_secs: u64) -> Result<McpStatus, String> {
+pub async fn mcp_enable(name: String, duration_secs: u64) -> Result<McpStatus, String> {
+    let name = validate_grant_name(&name)?;
     if !(60..=MCP_MAX_DURATION_SECS).contains(&duration_secs) {
         return Err("Duration must be between 1 minute and 30 days.".to_string());
     }
     let now = now_ms();
     let grant = McpGrant {
+        name: name.clone(),
         token: random_token(),
         created_at_ms: now,
         expires_at_ms: now.saturating_add(duration_secs.saturating_mul(1000)),
         duration_secs,
+        suspended: false,
     };
     {
         let mut st = state().lock().unwrap();
+        let previous = st.grant.as_ref().map(|g| g.name.clone());
+        if let Some(prev) = previous {
+            push_audit(
+                &mut st,
+                None,
+                None,
+                "token_rotated",
+                format!("Previous grant '{prev}' replaced by '{name}'"),
+                true,
+            );
+        }
         st.grant = Some(grant);
         st.sessions.clear();
         push_audit(
@@ -234,7 +300,7 @@ pub async fn mcp_enable(duration_secs: u64) -> Result<McpStatus, String> {
             None,
             None,
             "token_enabled",
-            format!("MCP token created for {} minute(s)", (duration_secs / 60).max(1)),
+            format!("Grant '{name}' created for {} minute(s)", (duration_secs / 60).max(1)),
             true,
         );
     }
@@ -251,18 +317,53 @@ pub async fn mcp_enable(duration_secs: u64) -> Result<McpStatus, String> {
 #[tauri::command]
 pub fn mcp_disable() -> McpStatus {
     let mut st = state().lock().unwrap();
-    if st.grant.is_some() {
+    let name = st.grant.as_ref().map(|g| g.name.clone());
+    if name.is_some() {
         st.grant = None;
-        push_audit(
+        push_audit_entry(
             &mut st,
+            name.clone(),
             None,
             None,
             "token_revoked",
-            "MCP token revoked by user".into(),
+            format!(
+                "Grant '{}' revoked by user",
+                name.unwrap_or_else(|| "unnamed".to_string())
+            ),
             true,
         );
     }
     build_status_locked(&mut st)
+}
+
+#[tauri::command]
+pub fn mcp_suspend_access(suspended: bool) -> Result<McpStatus, String> {
+    let mut st = state().lock().unwrap();
+    prune_grant(&mut st);
+    let grant_name = {
+        let Some(grant) = st.grant.as_mut() else {
+            return Err("No active MCP grant.".to_string());
+        };
+        grant.suspended = suspended;
+        grant.name.clone()
+    };
+    push_audit(
+        &mut st,
+        None,
+        None,
+        if suspended {
+            "access_suspended"
+        } else {
+            "access_resumed"
+        },
+        if suspended {
+            format!("Grant '{grant_name}' suspended; all MCP requests are blocked")
+        } else {
+            format!("Grant '{grant_name}' resumed")
+        },
+        true,
+    );
+    Ok(build_status_locked(&mut st))
 }
 
 #[tauri::command]
@@ -452,7 +553,7 @@ async fn write_http(
     };
     let payload = body.map(|b| b.to_string()).unwrap_or_default();
     let mut head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
         payload.len()
     );
     for (k, v) in extra_headers {
@@ -483,30 +584,61 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         write_http(&mut stream, 403, Some(&json!({"error": "Browser origins are not allowed"})), &[]).await;
         return;
     }
-    if let Some(host) = req.headers.get("host") {
-        let h = host.to_ascii_lowercase();
-        if !(h.starts_with("127.0.0.1") || h.starts_with("localhost")) {
-            write_http(&mut stream, 403, Some(&json!({"error": "Invalid Host header"})), &[]).await;
-            return;
-        }
+    let Some(host) = req.headers.get("host") else {
+        write_http(&mut stream, 400, Some(&json!({"error": "Missing Host header"})), &[]).await;
+        return;
+    };
+    let h = host.to_ascii_lowercase();
+    if !(h == "127.0.0.1"
+        || h.starts_with("127.0.0.1:")
+        || h == "localhost"
+        || h.starts_with("localhost:"))
+    {
+        write_http(&mut stream, 403, Some(&json!({"error": "Invalid Host header"})), &[]).await;
+        return;
     }
-    // Authentication + active grant check.
-    let auth_ok = {
+    // Authentication + active grant check. Returns Some(suspended) only when the
+    // token matches the current active grant.
+    let auth_state = {
         let mut st = shared.lock().unwrap();
         prune_grant(&mut st);
         let header = req.headers.get("authorization").map(String::as_str).unwrap_or("");
         let token = header.strip_prefix("Bearer ").or_else(|| header.strip_prefix("bearer "));
         match (&st.grant, token) {
-            (Some(g), Some(t)) => constant_time_eq(&g.token, t.trim()),
-            _ => false,
+            (Some(g), Some(t)) if constant_time_eq(&g.token, t.trim()) => {
+                Some((g.name.clone(), g.suspended))
+            }
+            _ => None,
         }
     };
-    if !auth_ok {
+    let Some((grant_name, grant_suspended)) = auth_state else {
         write_http(
             &mut stream,
             401,
             Some(&json!({"error": "Missing, invalid, or expired MCP token"})),
             &[("WWW-Authenticate", "Bearer")],
+        )
+        .await;
+        return;
+    };
+    if grant_suspended {
+        {
+            let mut st = shared.lock().unwrap();
+            push_audit_entry(
+                &mut st,
+                Some(grant_name),
+                None,
+                None,
+                "request_rejected",
+                "Blocked: grant is suspended".into(),
+                false,
+            );
+        }
+        write_http(
+            &mut stream,
+            403,
+            Some(&json!({"error": "MCP access is suspended by user"})),
+            &[],
         )
         .await;
         return;
@@ -539,30 +671,83 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
 
     // initialize handshake (token already validated; no session yet).
     if method == "initialize" {
-        let client_name = message
-            .pointer("/params/clientInfo/name")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown-client")
-            .to_string();
-        let client_version = message
-            .pointer("/params/clientInfo/version")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let requested_version = message
-            .pointer("/params/protocolVersion")
-            .and_then(Value::as_str)
-            .unwrap_or("2025-03-26")
-            .to_string();
+        let clean_field = |value: Option<&str>, max: usize, fallback: &str| -> String {
+            let cleaned: String = value
+                .unwrap_or("")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(max)
+                .collect();
+            let trimmed = cleaned.trim();
+            if trimmed.is_empty() {
+                fallback.to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let client_name = clean_field(
+            message.pointer("/params/clientInfo/name").and_then(Value::as_str),
+            80,
+            "unknown-client",
+        );
+        let client_version = clean_field(
+            message.pointer("/params/clientInfo/version").and_then(Value::as_str),
+            40,
+            "",
+        );
+        let requested_version = clean_field(
+            message.pointer("/params/protocolVersion").and_then(Value::as_str),
+            32,
+            "2025-03-26",
+        );
+        // Suspending a session must not be bypassable by re-initializing with
+        // the same token. Any suspended session blocks new sessions until the
+        // user resumes it or revokes/replaces the token.
+        let suspended_exists = {
+            let st = shared.lock().unwrap();
+            st.sessions.iter().any(|s| s.suspended)
+        };
+        if suspended_exists {
+            let id_val = id.clone().unwrap_or(Value::Null);
+            {
+                let mut st = shared.lock().unwrap();
+                push_audit(
+                    &mut st,
+                    None,
+                    Some(client_name.clone()),
+                    "initialize",
+                    "Rejected: another agent session is suspended".into(),
+                    false,
+                );
+            }
+            write_http(
+                &mut stream,
+                403,
+                Some(&json_rpc_error(
+                    id_val,
+                    -32001,
+                    "An agent session is suspended. Resume it or revoke the token before starting a new session.",
+                )),
+                &[],
+            )
+            .await;
+            return;
+        }
         let session_id = random_session_id();
         let now = now_ms();
         {
             let mut st = shared.lock().unwrap();
+            let grant_name = st
+                .grant
+                .as_ref()
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| "unnamed".to_string());
             if st.sessions.len() >= MCP_MAX_SESSIONS {
                 st.sessions.remove(0);
             }
             st.sessions.push(McpSessionView {
                 session_id: session_id.clone(),
+                grant_name: grant_name.clone(),
                 client_name: client_name.clone(),
                 client_version: client_version.clone(),
                 connected_at_ms: now,
@@ -571,12 +756,17 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
                 suspended: false,
                 last_tool: None,
             });
+            let client_label = if client_version.is_empty() {
+                client_name.clone()
+            } else {
+                format!("{client_name} {client_version}")
+            };
             push_audit(
                 &mut st,
                 Some(session_id.clone()),
-                Some(client_name.clone()),
+                Some(client_label),
                 "initialize",
-                format!("Agent connected ({client_version})"),
+                format!("Agent connected via grant '{grant_name}'"),
                 true,
             );
         }
@@ -626,7 +816,14 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         st.sessions
             .iter()
             .find(|s| s.session_id == session_id)
-            .map(|s| (s.client_name.clone(), s.suspended))
+            .map(|s| {
+                let label = if s.client_version.is_empty() {
+                    s.client_name.clone()
+                } else {
+                    format!("{} {}", s.client_name, s.client_version)
+                };
+                (label, s.suspended)
+            })
     };
     let Some((client_name, suspended)) = session_info else {
         write_http(
@@ -678,26 +875,31 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let result = call_tool(&tool_name, &args).await;
+            let action = audit_action(&tool_name, &args);
             let (text, ok, detail) = match &result {
                 Ok(value) => (
                     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
                     true,
-                    summarize_args(&args),
+                    audit_detail(&tool_name, &args, Some(value)),
                 ),
-                Err(err) => (format!("Error: {err}"), false, summarize_args(&args)),
+                Err(err) => (
+                    format!("Error: {err}"),
+                    false,
+                    format!("{err} ({})", summarize_args(&args)),
+                ),
             };
             {
                 let mut st = shared.lock().unwrap();
                 if let Some(s) = st.sessions.iter_mut().find(|s| s.session_id == session_id) {
                     s.last_seen_ms = now_ms();
                     s.call_count = s.call_count.saturating_add(1);
-                    s.last_tool = Some(tool_name.clone());
+                    s.last_tool = Some(action.clone());
                 }
                 push_audit(
                     &mut st,
                     Some(session_id.clone()),
                     Some(client_name.clone()),
-                    &format!("tools/call:{tool_name}"),
+                    &action,
                     detail,
                     ok,
                 );
@@ -811,6 +1013,144 @@ fn summarize_args(args: &Value) -> String {
         }
     }
     parts.join(", ")
+}
+
+fn audit_action(tool: &str, args: &Value) -> String {
+    match tool {
+        "ingall_rules" => format!("ingall_rules.{}", arg_operation(args, "list")),
+        "ingall_apps" => format!("ingall_apps.{}", arg_operation(args, "list")),
+        "ingall_network" => format!(
+            "ingall_network.{}",
+            arg_str(args, "view").unwrap_or_else(|| "scan".to_string()).to_ascii_lowercase()
+        ),
+        "ingall_status" => {
+            if args.get("include_diagnostics").and_then(Value::as_bool).unwrap_or(false) {
+                "ingall_status.diagnostics".to_string()
+            } else {
+                "ingall_status.read".to_string()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+fn json_len(v: Option<&Value>, key: Option<&str>) -> usize {
+    let value = match key {
+        Some(k) => v.and_then(|root| root.get(k)),
+        None => v,
+    };
+    value.and_then(Value::as_array).map(|a| a.len()).unwrap_or(0)
+}
+
+fn json_string(v: Option<&Value>, key: &str) -> Option<String> {
+    v.and_then(|root| root.get(key))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn rule_target_summary(args: &Value) -> String {
+    let target = arg_str(args, "target").unwrap_or_default();
+    if target.is_empty() {
+        String::new()
+    } else {
+        format!(" target={target}")
+    }
+}
+
+fn audit_detail(tool: &str, args: &Value, result: Option<&Value>) -> String {
+    match (tool, result) {
+        ("ingall_rules", Some(v)) => match arg_operation(args, "list").as_str() {
+            "create" => {
+                let name = json_string(Some(v), "name").unwrap_or_else(|| "?".into());
+                let id = json_string(Some(v), "id").unwrap_or_else(|| "?".into());
+                let scope = json_string(Some(v), "scope").unwrap_or_else(|| "?".into());
+                let action = json_string(Some(v), "action").unwrap_or_else(|| "?".into());
+                format!(
+                    "Created rule '{}' ({}) scope={} action={}{}",
+                    name,
+                    id,
+                    scope,
+                    action,
+                    rule_target_summary(args)
+                )
+            }
+            "toggle" => {
+                let name = json_string(Some(v), "name").unwrap_or_else(|| "rule".into());
+                let id = json_string(Some(v), "id")
+                    .or_else(|| arg_str(args, "rule_id"))
+                    .unwrap_or_else(|| "?".into());
+                let enabled = v
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .or_else(|| args.get("enabled").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                format!("Rule '{}' ({}) enabled={}", name, id, enabled)
+            }
+            "delete" => format!(
+                "Deleted rule {}",
+                arg_str(args, "rule_id")
+                    .or_else(|| json_string(Some(v), "id"))
+                    .unwrap_or_else(|| "?".into())
+            ),
+            _ => format!("Listed {} rule(s)", json_len(Some(v), None)),
+        },
+        ("ingall_apps", Some(v)) => match arg_operation(args, "list").as_str() {
+            "isolate" | "restore" => {
+                let name = json_string(Some(v), "display_name").unwrap_or_else(|| "app".into());
+                let id = json_string(Some(v), "app_id")
+                    .or_else(|| arg_str(args, "app_id"))
+                    .unwrap_or_else(|| "?".into());
+                format!(
+                    "{} app '{}' ({})",
+                    if arg_operation(args, "list") == "isolate" {
+                        "Isolated"
+                    } else {
+                        "Restored"
+                    },
+                    name,
+                    id
+                )
+            }
+            _ => format!("Listed {} app(s)", json_len(Some(v), None)),
+        },
+        ("ingall_network", Some(v)) => match arg_str(args, "view")
+            .unwrap_or_else(|| "scan".to_string())
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "flows" => format!("Viewed active flows ({})", json_len(Some(v), None)),
+            "ports" => format!("Viewed listening ports ({})", json_len(Some(v), None)),
+            "alerts" => format!("Viewed blocked alerts ({})", json_len(Some(v), None)),
+            "sweep" => format!("Ran threat sweep ({} finding(s))", json_len(Some(v), None)),
+            "posture" | "connection" | "integrity" => format!(
+                "Checked connection posture: egress {} ({})",
+                json_string(Some(v), "egressIp").unwrap_or_else(|| "unavailable".into()),
+                json_string(Some(v), "city")
+                    .or_else(|| json_string(Some(v), "countryCode"))
+                    .unwrap_or_else(|| "unknown location".into())
+            ),
+            _ => format!(
+                "Ran network scan: {} flow(s), {} port(s), {} alert(s), {} finding(s); egress {}",
+                json_len(Some(v), Some("active_flows")),
+                json_len(Some(v), Some("listening_ports")),
+                json_len(Some(v), Some("alerts")),
+                json_len(Some(v), Some("threat_sweep_findings")),
+                v.get("connection_posture")
+                    .and_then(|p| p.get("egressIp"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("unavailable")
+            ),
+        },
+        ("ingall_status", Some(_)) => {
+            if args.get("include_diagnostics").and_then(Value::as_bool).unwrap_or(false) {
+                "Read daemon status and diagnostics".into()
+            } else {
+                "Read daemon status".into()
+            }
+        }
+        (_, Some(_)) => summarize_args(args),
+        (_, None) => summarize_args(args),
+    }
 }
 
 async fn daemon_payload(command: IpcCommand) -> Result<Value, String> {
@@ -1086,6 +1426,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grant_names_are_required_and_bounded() {
+        assert!(validate_grant_name("  ").is_err());
+        assert!(validate_grant_name("Claude Code on MacBook").is_ok());
+        assert!(validate_grant_name(&"x".repeat(65)).is_err());
+        assert!(validate_grant_name("bad\nname").is_err());
+    }
+
+    #[test]
     fn token_and_session_ids_are_unguessable_length_and_constant_time_eq_works() {
         let a = random_token();
         let b = random_token();
@@ -1122,5 +1470,47 @@ mod tests {
         assert!(matches!(parse_action("block"), Ok(RuleAction::Block)));
         assert!(matches!(parse_direction("both"), Ok(Direction::Both)));
         assert!(matches!(parse_protocol("udp"), Ok(Protocol::Udp)));
+    }
+
+    #[test]
+    fn audit_actions_and_details_identify_the_change() {
+        let create_args = json!({
+            "operation": "create",
+            "name": "Block RU",
+            "scope": "country",
+            "action": "block",
+            "target": "RU"
+        });
+        let created_rule = json!({
+            "id": "rule-9f2a",
+            "name": "Block RU",
+            "scope": "country",
+            "action": "block",
+            "enabled": true
+        });
+        assert_eq!(audit_action("ingall_rules", &create_args), "ingall_rules.create");
+        let detail = audit_detail("ingall_rules", &create_args, Some(&created_rule));
+        assert!(detail.contains("Created rule 'Block RU' (rule-9f2a)"));
+        assert!(detail.contains("scope=country"));
+        assert!(detail.contains("target=RU"));
+
+        let posture = json!({"egressIp": "203.0.113.4", "city": "Toronto"});
+        let posture_args = json!({"view": "posture"});
+        assert_eq!(audit_action("ingall_network", &posture_args), "ingall_network.posture");
+        let detail = audit_detail("ingall_network", &posture_args, Some(&posture));
+        assert!(detail.contains("egress 203.0.113.4"));
+        assert!(detail.contains("Toronto"));
+
+        let scan = json!({
+            "active_flows": [1, 2],
+            "listening_ports": [1],
+            "alerts": [],
+            "threat_sweep_findings": [1, 2, 3],
+            "connection_posture": {"egressIp": "203.0.113.4"}
+        });
+        let scan_detail = audit_detail("ingall_network", &json!({"view": "scan"}), Some(&scan));
+        assert!(scan_detail.contains("2 flow(s)"));
+        assert!(scan_detail.contains("3 finding(s)"));
+        assert!(scan_detail.contains("203.0.113.4"));
     }
 }

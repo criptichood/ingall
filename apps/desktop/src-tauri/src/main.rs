@@ -1149,7 +1149,8 @@ fn main() {
             mcp::mcp_enable,
             mcp::mcp_disable,
             mcp::mcp_status,
-            mcp::mcp_suspend_session
+            mcp::mcp_suspend_session,
+            mcp::mcp_suspend_access
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ingall desktop shell");

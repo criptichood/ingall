@@ -135,6 +135,7 @@ export async function setSystemTimezone(timezone: string): Promise<string> {
 
 export interface McpSession {
   sessionId: string;
+  grantName: string;
   clientName: string;
   clientVersion: string;
   connectedAtMs: number;
@@ -146,6 +147,7 @@ export interface McpSession {
 
 export interface McpAuditEntry {
   tsMs: number;
+  grantName: string | null;
   sessionId: string | null;
   clientName: string | null;
   tool: string;
@@ -155,6 +157,8 @@ export interface McpAuditEntry {
 
 export interface McpStatus {
   active: boolean;
+  grantName: string | null;
+  suspended: boolean;
   endpoint: string | null;
   token: string | null;
   port: number | null;
@@ -170,8 +174,8 @@ export async function mcpStatus(): Promise<McpStatus> {
   return invoke<McpStatus>("mcp_status");
 }
 
-export async function mcpEnable(durationSecs: number): Promise<McpStatus> {
-  return invoke<McpStatus>("mcp_enable", { durationSecs });
+export async function mcpEnable(name: string, durationSecs: number): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_enable", { name, durationSecs });
 }
 
 export async function mcpDisable(): Promise<McpStatus> {
@@ -180,6 +184,10 @@ export async function mcpDisable(): Promise<McpStatus> {
 
 export async function mcpSuspendSession(sessionId: string, suspended: boolean): Promise<McpStatus> {
   return invoke<McpStatus>("mcp_suspend_session", { sessionId, suspended });
+}
+
+export async function mcpSuspendAccess(suspended: boolean): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_suspend_access", { suspended });
 }
 
 export async function lookupIps(ips: string[]): Promise<IpGeo[]> {
