@@ -3,6 +3,7 @@ import {
   ActiveFlow,
   AppIdentity,
   installProtection,
+  readProtectionLog,
   BlockedEvent,
   callDaemon,
   DaemonSettings,
@@ -144,6 +145,8 @@ export function App() {
   const [showRates, setShowRates] = useState(() => readStored("ingall.showRates", "1") !== "0");
   const [sweepBusy, setSweepBusy] = useState(false);
   const [protectBusy, setProtectBusy] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
+  const [logText, setLogText] = useState("");
   const [ruleDraftRequest, setRuleDraftRequest] = useState<{
     id: number;
     prefill: Partial<NewRuleInput>;
@@ -553,6 +556,17 @@ export function App() {
       setProtectBusy(false);
     }
   };
+
+  const showProtectionLog = async () => {
+    try {
+      setLogText(await readProtectionLog());
+    } catch (err) {
+      setLogText(err instanceof Error ? err.message : String(err));
+    }
+    setLogOpen(true);
+  };
+
+  const protectionFailed = status?.capabilities.backend_name === "macos-pf-error";
 
   const openViewAlerts = (appName: string) => {
     setAlertSearch(appName);
@@ -974,23 +988,40 @@ export function App() {
                 </span>
                 <div className="prompt-copy">
                   <div className="prompt-title">
-                    <strong>Observe-only mode</strong> — blocks are recorded but not enforced until background
-                    protection is installed.
+                    {protectionFailed ? (
+                      <>
+                        <strong>Protection failed to apply</strong> — the privileged daemon is running, but its PF
+                        ruleset was rejected.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Observe-only mode</strong> — blocks are recorded but not enforced until background
+                        protection is installed.
+                      </>
+                    )}
                   </div>
                   <div className="prompt-sub">
-                    {status.capabilities.os === "macos"
-                      ? "Opens the macOS Installer for the bundled protection package (root daemon + boot LaunchDaemon + PF packet filter). Approve it there with your administrator password."
-                      : `Installing the privileged background service is not implemented for ${status.capabilities.os} yet — see docs/CROSS_PLATFORM.md.`}
+                    {protectionFailed
+                      ? "Open the log for the exact error, then re-run the protection installer to repair it."
+                      : status.capabilities.os === "macos"
+                        ? "Opens the macOS Installer for the bundled protection package (root daemon + boot LaunchDaemon + PF packet filter). Approve it there with your administrator password."
+                        : `Installing the privileged background service is not implemented for ${status.capabilities.os} yet — see docs/CROSS_PLATFORM.md.`}
                   </div>
                 </div>
                 <div className="prompt-actions">
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => void showProtectionLog()}
+                  >
+                    View log
+                  </button>
                   {status.capabilities.os === "macos" && (
                     <button
                       className="btn btn-sm btn-primary"
                       disabled={protectBusy}
                       onClick={() => void enableProtection()}
                     >
-                      {protectBusy ? "Opening…" : "Enable protection…"}
+                      {protectBusy ? "Opening…" : protectionFailed ? "Re-run protection installer…" : "Enable protection…"}
                     </button>
                   )}
                 </div>
@@ -1013,6 +1044,9 @@ export function App() {
                   </div>
                 </div>
                 <div className="prompt-actions">
+                  <button className="btn btn-sm btn-ghost" onClick={() => void showProtectionLog()}>
+                    View log
+                  </button>
                   {typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent) && (
                     <button
                       className="btn btn-sm btn-primary"
@@ -1192,6 +1226,36 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {logOpen && (
+        <Modal
+          title="Protection log"
+          sub="Last lines of /Library/Logs/Ingall/setup.log, ingalld.err.log and ingalld.out.log"
+          icon="terminal"
+          tone="accent"
+          wide
+          onClose={() => setLogOpen(false)}
+          footer={
+            <>
+              <button className="btn btn-secondary" onClick={() => setLogOpen(false)}>
+                Close
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(logText);
+                  notify("Protection log copied", "ok");
+                }}
+              >
+                <Icon name="download" className="icon-sm" />
+                <span>Copy log</span>
+              </button>
+            </>
+          }
+        >
+          <pre className="log-pre">{logText}</pre>
+        </Modal>
       )}
 
       {confirmModal}

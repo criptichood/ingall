@@ -47,7 +47,7 @@ impl MacOsBackend {
     }
 
     fn pf_enforcing(&self) -> bool {
-        self.pf.is_active() && !self.extension_activated
+        self.pf.is_active() && self.pf.is_healthy() && !self.extension_activated
     }
 }
 
@@ -76,6 +76,9 @@ impl FirewallBackend for MacOsBackend {
                 "macos-ne".to_string()
             } else if pf {
                 "macos-pf".to_string()
+            } else if self.pf.is_active() {
+                // Root PF engine present but the last ruleset apply failed.
+                "macos-pf-error".to_string()
             } else {
                 "macos-ne-bridge".to_string()
             },
@@ -276,11 +279,15 @@ impl FirewallBackend for MacOsBackend {
     fn enforcement_summary(&self) -> Option<String> {
         if self.extension_activated {
             Some("enforcement=network-extension status=active".into())
-        } else if self.pf.is_active() {
+        } else if self.pf.is_active() && self.pf.is_healthy() {
             Some(format!(
                 "enforcement=pf anchor=com.ingall.firewall isolated_ips={}",
                 self.pf.isolated_ip_count()
             ))
+        } else if let Some(err) = self.pf.last_error() {
+            Some(format!("enforcement=pf-error {err}"))
+        } else if self.pf.is_active() {
+            Some("enforcement=pf-not-applied-yet".into())
         } else {
             Some(format!(
                 "enforcement=observe-only reason={}",

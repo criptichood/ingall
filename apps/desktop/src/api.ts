@@ -97,6 +97,11 @@ export async function getLocalLocation(): Promise<LocalLocation | null> {
   }
 }
 
+/** Tail of the installer + daemon logs (for the in-app protection log viewer). */
+export async function readProtectionLog(): Promise<string> {
+  return invoke<string>("read_protection_log");
+}
+
 /** Open the system installer for the privileged background daemon (macOS: bundled protection .pkg). */
 export async function installProtection(): Promise<string> {
   return invoke<string>("install_protection");

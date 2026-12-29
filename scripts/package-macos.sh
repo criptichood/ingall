@@ -114,9 +114,10 @@ chmod 755 "${PKG_ROOT}/Library/Application Support/Ingall/helper-setup.sh"
 cat > "${PKG_SCRIPTS}/postinstall" <<'POSTINSTALL'
 #!/bin/bash
 # Runs as root from Installer.app after the payload is laid down.
+# Exit code is propagated so Installer reports failure instead of "success".
 mkdir -p /Library/Logs/Ingall
-"/Library/Application Support/Ingall/helper-setup.sh" "/Library/Application Support/Ingall/bin/ingalld" >> /Library/Logs/Ingall/setup.log 2>&1 || true
-exit 0
+"/Library/Application Support/Ingall/helper-setup.sh" "/Library/Application Support/Ingall/bin/ingalld" 2>&1 | tee -a /Library/Logs/Ingall/setup.log
+exit ${PIPESTATUS[0]}
 POSTINSTALL
 chmod 755 "${PKG_SCRIPTS}/postinstall"
 xattr -cr "${PKG_ROOT}" "${APP_DIR}" 2>/dev/null || true

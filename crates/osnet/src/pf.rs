@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::IpAddr;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 pub const ANCHOR: &str = "com.ingall.firewall";
@@ -47,6 +48,10 @@ pub struct PfEnforcer {
     active: bool,
     inactive_reason: Option<String>,
     main_ruleset_ready: Mutex<bool>,
+    /// True after at least one successful `apply()` in this process.
+    applied_once: AtomicBool,
+    /// Last apply error (kept so capabilities/status can report it honestly).
+    last_error: Mutex<Option<String>>,
     /// destination ip -> app keys that caused it to be blocked
     isolated_ips: Mutex<HashMap<IpAddr, HashSet<String>>>,
 }
@@ -75,6 +80,8 @@ impl PfEnforcer {
             active,
             inactive_reason: reason,
             main_ruleset_ready: Mutex::new(false),
+            applied_once: AtomicBool::new(false),
+            last_error: Mutex::new(None),
             isolated_ips: Mutex::new(HashMap::new()),
         }
     }
@@ -87,8 +94,41 @@ impl PfEnforcer {
         self.inactive_reason.as_deref()
     }
 
+    /// True only when PF is available AND the last apply succeeded.
+    pub fn is_healthy(&self) -> bool {
+        self.active
+            && self.applied_once.load(Ordering::Relaxed)
+            && self.last_error.lock().map(|g| g.is_none()).unwrap_or(false)
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn record_result(&self, res: &Result<PfReport, OsNetError>) {
+        match res {
+            Ok(_) => {
+                self.applied_once.store(true, Ordering::Relaxed);
+                if let Ok(mut g) = self.last_error.lock() {
+                    *g = None;
+                }
+            }
+            Err(e) => {
+                if let Ok(mut g) = self.last_error.lock() {
+                    *g = Some(e.to_string());
+                }
+            }
+        }
+    }
+
     /// Compile + load the Ingall anchor ruleset and reconcile isolated IPs.
     pub fn apply(&self, policy: &CompiledPolicy) -> Result<PfReport, OsNetError> {
+        let res = self.apply_inner(policy);
+        self.record_result(&res);
+        res
+    }
+
+    fn apply_inner(&self, policy: &CompiledPolicy) -> Result<PfReport, OsNetError> {
         if !self.active {
             return Err(OsNetError::Unsupported(
                 self.inactive_reason

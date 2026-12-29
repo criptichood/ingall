@@ -104,8 +104,15 @@ impl DaemonService {
             recent_logs: Mutex::new(VecDeque::with_capacity(MAX_RECENT_LOGS)),
         };
         svc.push_log("ingalld initialized and loaded persisted policy");
-        // Compile & apply persisted policy immediately on startup (S2 / S6 recovery)
-        svc.recompile_and_apply()?;
+        // Compile & apply persisted policy immediately on startup (S2 / S6 recovery).
+        // A failed apply (e.g. rejected firewall rules) must NOT take the control
+        // plane down: keep serving IPC/telemetry and surface the error in logs so
+        // the UI can stay connected and show the problem instead of going offline.
+        if let Err(e) = svc.recompile_and_apply() {
+            let msg = format!("Initial policy apply failed (daemon kept running): {e}");
+            tracing::error!("{msg}");
+            svc.push_log(msg);
+        }
         Ok(svc)
     }
 

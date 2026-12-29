@@ -492,6 +492,38 @@ fn install_protection() -> Result<String, String> {
     }
 }
 
+/// Last lines of the installer / daemon logs, for the in-app "Protection log"
+/// viewer (so failures can be copied without opening /Library/Logs manually).
+#[tauri::command]
+fn read_protection_log() -> String {
+    let mut paths: Vec<String> = vec![
+        "/Library/Logs/Ingall/setup.log".into(),
+        "/Library/Logs/Ingall/ingalld.err.log".into(),
+        "/Library/Logs/Ingall/ingalld.out.log".into(),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        paths.push(format!("{home}/Library/Logs/Ingall/ingalld.err.log"));
+        paths.push(format!("{home}/Library/Logs/Ingall/ingalld.out.log"));
+    }
+    let mut out = String::new();
+    for p in paths {
+        if let Ok(content) = std::fs::read_to_string(&p) {
+            if content.trim().is_empty() {
+                continue;
+            }
+            let lines: Vec<&str> = content.lines().collect();
+            let start = lines.len().saturating_sub(60);
+            out.push_str(&format!("== {p} (last {} of {} lines) ==\n", lines.len() - start, lines.len()));
+            out.push_str(&lines[start..].join("\n"));
+            out.push_str("\n\n");
+        }
+    }
+    if out.is_empty() {
+        out.push_str("No protection logs found in /Library/Logs/Ingall or ~/Library/Logs/Ingall.");
+    }
+    out
+}
+
 /* --------------------------------------------------------------------------
    Per-IP GeoIP/ASN enrichment for the destination map.
    -------------------------------------------------------------------------- */
@@ -585,7 +617,8 @@ fn main() {
             get_app_icon,
             get_local_location,
             lookup_ips,
-            install_protection
+            install_protection,
+            read_protection_log
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ingall desktop shell");

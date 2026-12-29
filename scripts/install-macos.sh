@@ -42,13 +42,6 @@ fi
 PRIVILEGED=0
 [[ "${EUID:-$(id -u)}" -eq 0 || -n "${SUDO}" ]] && PRIVILEGED=1
 
-# If the privileged (enforcing) daemon is already installed, do not let an
-# unprivileged dev install clobber it with the observe-only user LaunchAgent.
-if [[ "${PRIVILEGED}" -eq 0 && -f "/Library/LaunchDaemons/${LABEL}.plist" ]]; then
-  echo "Ingall background protection is installed as a root LaunchDaemon." >&2
-  echo "Re-run with administrator rights to update it: sudo bash scripts/install-macos.sh" >&2
-  exit 1
-fi
 
 pids_matching() {
   ps -axo pid=,command= | awk -v pat="$1" 'index($0, pat) && !/awk/ {print $1}'
@@ -78,6 +71,17 @@ rm -f "${SOCKET_PATH}"
 echo "==> Installing ${APP_DST}"
 rm -rf "${APP_DST}"
 ditto "${APP_SRC}" "${APP_DST}"
+
+# If the privileged (enforcing) daemon is already installed, an unprivileged
+# run updates the app only and never replaces the root daemon with the
+# observe-only user LaunchAgent.
+if [[ "${PRIVILEGED}" -eq 0 && -f "/Library/LaunchDaemons/${LABEL}.plist" ]]; then
+  echo
+  echo "App updated: ${APP_DST}"
+  echo "NOTE: root background protection is already installed; the root daemon was left untouched."
+  echo "      To update it as well, run: sudo bash scripts/install-macos.sh"
+  exit 0
+fi
 
 status_payload() {
   python3 - "${SOCKET_PATH}" <<'PY'
