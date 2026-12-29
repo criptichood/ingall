@@ -208,6 +208,7 @@ export function UsageView({
       down: number;
       up: number;
       total: number;
+      otherCount?: number;
     }> = appRows
       .filter((r) => r.total > 0)
       .slice(0, BAR_LIMIT)
@@ -230,11 +231,15 @@ export function UsageView({
         down,
         up,
         total: down + up,
+        otherCount: rest.length,
       });
     }
     return rows;
   }, [appRows]);
   const maxBarTotal = Math.max(1, ...barRows.map((b) => b.total));
+  const activeAppCount = appRows.filter((r) => r.total > 0).length;
+  const shownAppCount = barRows.filter((b) => b.appId !== null).length;
+  const groupedOtherCount = barRows.reduce((n, b) => n + (b.otherCount ?? 0), 0);
 
   // Derive per-app chart colors from each app's real icon.
   const iconPalettePaths = useMemo(() => {
@@ -715,7 +720,12 @@ export function UsageView({
             <div>
               <div className="panel-title">Usage by application</div>
               <div className="panel-sub">
-                Download + upload per app · {windowLabel} · click a bar to filter hosts
+                {activeAppCount > 0
+                  ? `Top ${Math.min(shownAppCount, BAR_LIMIT)} of ${activeAppCount} app${activeAppCount === 1 ? "" : "s"}${
+                      groupedOtherCount > 0 ? ` · ${groupedOtherCount} more grouped as Other` : ""
+                    }`
+                  : "No app usage in this range"}{" "}
+                · {windowLabel} · click a bar to filter hosts
               </div>
             </div>
             <div className="usage-color-note">
@@ -750,36 +760,45 @@ export function UsageView({
                     aria-pressed={selected}
                     onClick={() => row.appId && setSelectedApp(selected ? null : row.appId)}
                   >
-                    <span className="usage-bar-tip">
-                      <strong>{row.name}</strong>
-                      <span className="mono">{formatBytes(row.total)}</span>
-                      <span className="usage-bar-tip-sub mono">
-                        ↓ {formatBytes(row.down)} · ↑ {formatBytes(row.up)}
-                      </span>
-                    </span>
-                    <span className="usage-bar-label">
-                      {isOther ? (
-                        <span className="usage-bar-other" aria-hidden="true">
-                          <Icon name="grid" className="icon-sm" />
-                        </span>
-                      ) : (
-                        <AppIcon name={row.name} path={appIconPath(apps, row.appId!, row.name)} size="is-sm" />
-                      )}
-                    </span>
                     <span className="usage-bar-track">
-                      <span className="usage-bar-stack" style={{ height: `${heightPct.toFixed(1)}%` }}>
-                        {row.up > 0 && (
-                          <i
-                            className="usage-bar-seg is-up"
-                            style={{ height: `${(row.down > 0 ? upPct : 100).toFixed(1)}%` }}
-                          />
-                        )}
-                        {row.down > 0 && (
-                          <i
-                            className="usage-bar-seg is-down"
-                            style={{ height: `${(row.up > 0 ? downPct : 100).toFixed(1)}%` }}
-                          />
-                        )}
+                      <span
+                        className="usage-bar-plot"
+                        style={{ height: `${heightPct.toFixed(1)}%` }}
+                      >
+                        <span className="usage-bar-tip">
+                          <strong>{row.name}</strong>
+                          <span className="mono">{formatBytes(row.total)}</span>
+                          <span className="usage-bar-tip-sub mono">
+                            ↓ {formatBytes(row.down)} · ↑ {formatBytes(row.up)}
+                          </span>
+                        </span>
+                        <span className="usage-bar-label">
+                          {isOther ? (
+                            <span className="usage-bar-other" aria-hidden="true">
+                              <Icon name="grid" className="icon-sm" />
+                            </span>
+                          ) : (
+                            <AppIcon
+                              name={row.name}
+                              path={appIconPath(apps, row.appId!, row.name)}
+                              size="is-sm"
+                            />
+                          )}
+                        </span>
+                        <span className="usage-bar-stack">
+                          {row.up > 0 && (
+                            <i
+                              className="usage-bar-seg is-up"
+                              style={{ flex: `${(row.down > 0 ? upPct : 100).toFixed(2)} 1 0` }}
+                            />
+                          )}
+                          {row.down > 0 && (
+                            <i
+                              className="usage-bar-seg is-down"
+                              style={{ flex: `${(row.up > 0 ? downPct : 100).toFixed(2)} 1 0` }}
+                            />
+                          )}
+                        </span>
                       </span>
                     </span>
                   </button>
