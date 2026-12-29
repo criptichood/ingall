@@ -346,6 +346,18 @@ struct LocalLocation {
     city: Option<String>,
     egress_ip: Option<String>,
     source: Option<String>,
+    region: Option<String>,
+    asn: Option<String>,
+    org: Option<String>,
+    isp: Option<String>,
+    hostname: Option<String>,
+    system_timezone: Option<String>,
+    system_country_code: Option<String>,
+    default_route_interface: Option<String>,
+    default_route_interface_v6: Option<String>,
+    vpn_services: Vec<String>,
+    system_proxy: Option<String>,
+    dns_servers: Vec<String>,
 }
 
 fn parse_tab_coords(input: &str) -> Option<(f64, f64)> {
@@ -417,6 +429,18 @@ fn local_location() -> Option<LocalLocation> {
                 city,
                 egress_ip: None,
                 source: Some("system_timezone".to_string()),
+                region: None,
+                asn: None,
+                org: None,
+                isp: None,
+                hostname: None,
+                system_timezone: None,
+                system_country_code: None,
+                default_route_interface: None,
+                default_route_interface_v6: None,
+                vpn_services: Vec::new(),
+                system_proxy: None,
+                dns_servers: Vec::new(),
             });
         }
     }
@@ -446,6 +470,43 @@ fn fetch_public_json(url: &str) -> Option<serde_json::Value> {
     serde_json::from_slice(&out.stdout).ok()
 }
 
+fn json_scalar_string(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_asn(raw: &str) -> String {
+    let t = raw.trim();
+    if t.to_ascii_uppercase().starts_with("AS") {
+        format!("AS{}", t[2..].trim())
+    } else {
+        format!("AS{}", t)
+    }
+}
+
+fn extract_asn(text: &str) -> Option<String> {
+    for token in text.split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')') {
+        let token = token.trim();
+        let upper = token.to_ascii_uppercase();
+        if let Some(rest) = upper.strip_prefix("AS") {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                return Some(format!("AS{rest}"));
+            }
+        }
+    }
+    None
+}
+
 /// Parse the common fields exposed by public IP geolocation services
 /// (ipwho.is, ipinfo.io, ipapi.co).
 fn parse_egress_json(v: &serde_json::Value) -> Option<LocalLocation> {
@@ -470,7 +531,11 @@ fn parse_egress_json(v: &serde_json::Value) -> Option<LocalLocation> {
     }
     let lat = lat?;
     let lon = lon?;
-    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) || !lat.is_finite() || !lon.is_finite() {
+    if !(-90.0..=90.0).contains(&lat)
+        || !(-180.0..=180.0).contains(&lon)
+        || !lat.is_finite()
+        || !lon.is_finite()
+    {
         return None;
     }
     let egress_ip = v
@@ -484,6 +549,12 @@ fn parse_egress_json(v: &serde_json::Value) -> Option<LocalLocation> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let region = v
+        .get("region")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let country_code = v
         .get("country_code")
         .and_then(|x| x.as_str())
@@ -492,12 +563,43 @@ fn parse_egress_json(v: &serde_json::Value) -> Option<LocalLocation> {
         .filter(|s| s.len() == 2);
     let timezone = v
         .get("timezone")
-        .and_then(|t| t.get("id").and_then(|x| x.as_str()).or_else(|| t.as_str()))
+        .and_then(|t| {
+            t.get("id")
+                .and_then(|x| x.as_str())
+                .or_else(|| t.as_str())
+        })
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(system_timezone)
         .unwrap_or_else(|| "UTC".to_string());
+    let connection = v.get("connection");
+    let org = connection
+        .and_then(|c| c.get("org"))
+        .and_then(json_scalar_string)
+        .or_else(|| v.get("org").and_then(json_scalar_string))
+        .or_else(|| v.get("asn_org").and_then(json_scalar_string));
+    let isp = connection
+        .and_then(|c| c.get("isp"))
+        .and_then(json_scalar_string)
+        .or_else(|| v.get("isp").and_then(json_scalar_string))
+        .or_else(|| org.clone());
+    let asn = connection
+        .and_then(|c| c.get("asn"))
+        .and_then(json_scalar_string)
+        .map(|s| normalize_asn(&s))
+        .or_else(|| {
+            v.get("asn")
+                .and_then(json_scalar_string)
+                .map(|s| normalize_asn(&s))
+        })
+        .or_else(|| org.as_deref().and_then(extract_asn));
+    let hostname = v
+        .get("hostname")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     Some(LocalLocation {
         lat,
         lon,
@@ -506,7 +608,165 @@ fn parse_egress_json(v: &serde_json::Value) -> Option<LocalLocation> {
         city,
         egress_ip,
         source: Some("network".to_string()),
+        region,
+        asn,
+        org,
+        isp,
+        hostname,
+        system_timezone: None,
+        system_country_code: None,
+        default_route_interface: None,
+        default_route_interface_v6: None,
+        vpn_services: Vec::new(),
+        system_proxy: None,
+        dns_servers: Vec::new(),
     })
+}
+
+/* --------------------------------------------------------------------------
+   System network posture: default routes (VPN tunnel detection), system
+   proxy (HTTP/SOCKS/PAC), connected native VPN services, and DNS resolvers.
+   -------------------------------------------------------------------------- */
+#[derive(Debug, Default)]
+struct NetworkContext {
+    default_route_v4: Option<String>,
+    default_route_v6: Option<String>,
+    vpn_services: Vec<String>,
+    system_proxy: Option<String>,
+    dns_servers: Vec<String>,
+}
+
+fn cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(program).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn parse_route_interface(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("interface:") {
+            let iface = rest.trim();
+            if !iface.is_empty() {
+                return Some(iface.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_scutil_nc_connected(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if !line.contains("(Connected)") {
+            continue;
+        }
+        let name = line
+            .split('"')
+            .nth(1)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| line.trim());
+        let name = name.to_string();
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+fn parse_proxy_output(text: &str) -> Option<String> {
+    let mut map = std::collections::HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some((key, value)) = line.split_once(" : ") {
+            let value = value.trim().trim_end_matches('{').trim();
+            map.insert(key.trim().to_string(), value.to_string());
+        }
+    }
+    let enabled = |key: &str| map.get(key).map(|v| v == "1").unwrap_or(false);
+    let mut parts = Vec::new();
+    if enabled("HTTPEnable") || enabled("HTTPSEnable") {
+        if let Some(host) = map.get("HTTPProxy") {
+            let port = map.get("HTTPPort").cloned().unwrap_or_default();
+            parts.push(format!("HTTP {}:{}", host, port));
+        }
+    }
+    if enabled("SOCKSEnable") {
+        if let Some(host) = map.get("SOCKSProxy") {
+            let port = map.get("SOCKSPort").cloned().unwrap_or_default();
+            parts.push(format!("SOCKS {}:{}", host, port));
+        }
+    }
+    if enabled("ProxyAutoConfigEnable") {
+        parts.push("Auto (PAC)".to_string());
+    }
+    if enabled("ProxyAutoDiscoveryEnable") {
+        parts.push("Auto discovery".to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" + "))
+    }
+}
+
+fn parse_dns_servers(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let candidate = if let Some(rest) = line.strip_prefix("nameserver[") {
+            rest.split_once(':').map(|(_, v)| v.trim())
+        } else if let Some(rest) = line.strip_prefix("nameserver ") {
+            Some(rest.trim())
+        } else {
+            None
+        };
+        let Some(raw) = candidate else { continue };
+        let Some(ip) = raw.split_whitespace().next() else {
+            continue;
+        };
+        if ip.parse::<std::net::IpAddr>().is_ok() && !out.iter().any(|x| x == ip) {
+            out.push(ip.to_string());
+        }
+    }
+    out
+}
+
+fn system_network_context() -> NetworkContext {
+    let default_route_v4 = cmd_stdout("/sbin/route", &["-n", "get", "default"])
+        .or_else(|| cmd_stdout("route", &["-n", "get", "default"]))
+        .and_then(|out| parse_route_interface(&out));
+    let default_route_v6 = cmd_stdout("/sbin/route", &["-n", "get", "-inet6", "default"])
+        .or_else(|| cmd_stdout("route", &["-n", "get", "-inet6", "default"]))
+        .and_then(|out| parse_route_interface(&out));
+    let vpn_services = cmd_stdout("/usr/sbin/scutil", &["--nc", "list"])
+        .or_else(|| cmd_stdout("scutil", &["--nc", "list"]))
+        .map(|out| parse_scutil_nc_connected(&out))
+        .unwrap_or_default();
+    let system_proxy = cmd_stdout("/usr/sbin/scutil", &["--proxy"])
+        .or_else(|| cmd_stdout("scutil", &["--proxy"]))
+        .and_then(|out| parse_proxy_output(&out));
+    let dns_servers = cmd_stdout("/usr/sbin/scutil", &["--dns"])
+        .or_else(|| cmd_stdout("scutil", &["--dns"]))
+        .map(|out| parse_dns_servers(&out))
+        .filter(|list| !list.is_empty())
+        .or_else(|| {
+            std::fs::read_to_string("/etc/resolv.conf")
+                .ok()
+                .map(|s| parse_dns_servers(&s))
+                .filter(|list| !list.is_empty())
+        })
+        .unwrap_or_default();
+    NetworkContext {
+        default_route_v4,
+        default_route_v6,
+        vpn_services,
+        system_proxy,
+        dns_servers,
+    }
 }
 
 fn network_local_location() -> Option<LocalLocation> {
@@ -531,14 +791,30 @@ fn network_local_location() -> Option<LocalLocation> {
     rx.recv_timeout(std::time::Duration::from_millis(3800)).ok()
 }
 
-/// Refreshable egress location: tries the public IP lookup first so VPN changes
-/// are reflected, falling back to the system time zone when offline.
+/// Refreshable egress location and system network posture: tries the public IP
+/// lookup first so VPN changes are reflected, falling back to the system time
+/// zone when offline, and always adds VPN/proxy/DNS/route context.
 #[tauri::command]
 async fn get_local_location() -> Option<LocalLocation> {
-    tauri::async_runtime::spawn_blocking(|| network_local_location().or_else(local_location))
-        .await
-        .ok()
-        .flatten()
+    tauri::async_runtime::spawn_blocking(|| {
+        let offline = local_location();
+        let ctx = system_network_context();
+        let mut loc = network_local_location().or_else(|| offline.clone())?;
+        loc.system_timezone = offline
+            .as_ref()
+            .map(|o| o.timezone.clone())
+            .or_else(system_timezone);
+        loc.system_country_code = offline.as_ref().and_then(|o| o.country_code.clone());
+        loc.default_route_interface = ctx.default_route_v4;
+        loc.default_route_interface_v6 = ctx.default_route_v6;
+        loc.vpn_services = ctx.vpn_services;
+        loc.system_proxy = ctx.system_proxy;
+        loc.dns_servers = ctx.dns_servers;
+        Some(loc)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /* --------------------------------------------------------------------------
@@ -890,6 +1166,7 @@ mod tests {
         assert_eq!(loc.city.as_deref(), Some("Amsterdam"));
         assert_eq!(loc.timezone, "Europe/Amsterdam");
         assert_eq!(loc.source.as_deref(), Some("network"));
+        assert_eq!(loc.timezone, "Europe/Amsterdam");
         assert!((loc.lat - 52.374).abs() < 1e-9);
 
         let ipinfo = serde_json::json!({
@@ -905,6 +1182,54 @@ mod tests {
 
         let failed = serde_json::json!({"success": false, "message": "invalid query"});
         assert!(parse_egress_json(&failed).is_none());
+
+        let ipwho_org = serde_json::json!({
+            "ip": "203.0.113.42",
+            "success": true,
+            "city": "Amsterdam",
+            "region": "North Holland",
+            "country_code": "NL",
+            "latitude": 52.374,
+            "longitude": 4.8897,
+            "timezone": {"id": "Europe/Amsterdam"},
+            "connection": {"asn": 64500, "org": "Example VPN Hosting BV", "isp": "Example ISP"}
+        });
+        let loc = parse_egress_json(&ipwho_org).expect("ipwho connection metadata");
+        assert_eq!(loc.asn.as_deref(), Some("AS64500"));
+        assert_eq!(loc.org.as_deref(), Some("Example VPN Hosting BV"));
+        assert_eq!(loc.isp.as_deref(), Some("Example ISP"));
+        assert_eq!(loc.region.as_deref(), Some("North Holland"));
+
+        let ipinfo_org = serde_json::json!({
+            "ip": "198.51.100.7",
+            "city": "Tokyo",
+            "region": "Tokyo",
+            "country": "JP",
+            "loc": "35.6895,139.6917",
+            "timezone": "Asia/Tokyo",
+            "org": "AS13335 Cloudflare, Inc."
+        });
+        let loc = parse_egress_json(&ipinfo_org).expect("ipinfo org parsing");
+        assert_eq!(loc.asn.as_deref(), Some("AS13335"));
+        assert_eq!(loc.org.as_deref(), Some("AS13335 Cloudflare, Inc."));
+    }
+
+    #[test]
+    fn parses_system_network_posture_helpers() {
+        let route = "   route to: default\n     gateway: 192.168.1.1\n  interface: utun4\n";
+        assert_eq!(parse_route_interface(route).as_deref(), Some("utun4"));
+
+        let nc = "* (Connected)     ABC (com.example.vpn) \"Work VPN\" [VPN:...]\n  (Disconnected)  DEF\n";
+        assert_eq!(parse_scutil_nc_connected(nc), vec!["Work VPN".to_string()]);
+
+        let proxy = "<dictionary> {\n  HTTPEnable : 1\n  HTTPProxy : 127.0.0.1\n  HTTPPort : 8080\n  SOCKSEnable : 1\n  SOCKSProxy : 127.0.0.1\n  SOCKSPort : 7890\n}\n";
+        assert_eq!(
+            parse_proxy_output(proxy).as_deref(),
+            Some("HTTP 127.0.0.1:8080 + SOCKS 127.0.0.1:7890")
+        );
+
+        let dns = "DNS configuration\n  nameserver[0] : 192.168.1.1\n  nameserver[1] : 1.1.1.1\n  nameserver[2] : 192.168.1.1\n";
+        assert_eq!(parse_dns_servers(dns), vec!["192.168.1.1".to_string(), "1.1.1.1".to_string()]);
     }
 
     #[cfg(unix)]

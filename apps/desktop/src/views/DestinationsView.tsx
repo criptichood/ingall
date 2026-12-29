@@ -12,6 +12,7 @@ import {
 } from "../api";
 import { CountryStat, WorldMap, nodeStatusOf } from "../components/WorldMap";
 import { countryEntry } from "../components/worldData";
+import { analyzeConnection } from "../connectionPrivacy";
 import { Icon, AppIcon, appIconPath, countryFlag, countryName } from "../ui";
 
 export function DestinationsView({
@@ -44,6 +45,7 @@ export function DestinationsView({
   const [blockDir, setBlockDir] = useState<Direction>("outbound");
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [busyCode, setBusyCode] = useState<string | null>(null);
+  const assessment = useMemo(() => analyzeConnection(local), [local]);
 
   const countryBlockRules = useMemo(
     () =>
@@ -230,6 +232,21 @@ export function DestinationsView({
               ))}
             </div>
           </div>
+        </div>
+
+        <div className="notice notice-warn privacy-notice">
+          <Icon name="shield" className="icon-sm" />
+          <div>
+            <strong>VPN and proxy notice:</strong> changing your IP does not guarantee anonymity. Browser
+            fingerprinting, logged-in accounts (such as Google), cookies, WebRTC, timezone differences, and DNS can
+            still identify you. Ingall inspects local routing, proxies, DNS, and egress metadata, but it cannot
+            verify a provider&apos;s logging policy or vouch for the integrity of a VPN or SOCKS service.
+          </div>
+          {assessment && (
+            <span className={`privacy-pill is-${assessment.grade}`}>
+              {assessment.kindLabel} · {assessment.score}/100
+            </span>
+          )}
         </div>
 
         <section className="panel panel-map">
@@ -550,6 +567,11 @@ export function DestinationsView({
               ) : (
                 <>This device location unavailable</>
               )}
+              {assessment && (
+                <span className={`badge privacy-legend-badge is-${assessment.grade}`}>
+                  {assessment.gradeLabel} · {assessment.score}/100
+                </span>
+              )}
             </span>
             <span className="legend-item">
               <i className="legend-dot dot-accent" />
@@ -569,6 +591,73 @@ export function DestinationsView({
             </span>
           </div>
         </section>
+
+        {assessment && (
+          <section className="panel privacy-panel">
+            <div className="panel-head">
+              <div>
+                <div className="panel-title">Connection integrity</div>
+                <div className="panel-sub">
+                  A local heuristic for how easily destinations, providers, or observers can identify or backtrack
+                  this connection.
+                </div>
+              </div>
+              <div className={`privacy-score is-${assessment.grade}`}>
+                <span className="privacy-score-num">{assessment.score}</span>
+                <span className="privacy-score-meta">
+                  <strong>{assessment.gradeLabel}</strong>
+                  <span>/100 · {assessment.kindLabel}</span>
+                </span>
+              </div>
+            </div>
+            <div className="privacy-layout">
+              <div className="privacy-signals">
+                {assessment.signals.map((sig) => (
+                  <div className={`privacy-signal is-${sig.status}`} key={sig.id}>
+                    <div className="privacy-signal-head">
+                      <span>{sig.label}</span>
+                      <i className="privacy-dot" />
+                    </div>
+                    <div className="privacy-signal-val">{sig.value}</div>
+                    <div className="privacy-signal-detail">{sig.detail}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="privacy-side">
+                <div className="privacy-side-block">
+                  <div className="privacy-side-title">What this cannot see</div>
+                  <p>
+                    Browser fingerprinting, cookies, logged-in accounts, WebRTC leaks inside a browser, device
+                    identifiers, and the provider&apos;s logging or security practices are outside what a local
+                    firewall can inspect. A VPN or SOCKS endpoint can be honest, logged, or malicious.
+                  </p>
+                </div>
+                <div className="privacy-side-block">
+                  <div className="privacy-side-title">How the rating works</div>
+                  <p>
+                    The score weighs whether the egress is masked, whether the default route or system proxy is
+                    tunneled, timezone alignment, DNS resolver placement, and IPv4/IPv6 path consistency. Treat it
+                    as guidance, not a guarantee of anonymity.
+                  </p>
+                </div>
+                {assessment.warnings.length > 0 && (
+                  <div className="privacy-side-block privacy-side-warn">
+                    <div className="privacy-side-title">Signals to review</div>
+                    <ul>
+                      {assessment.signals
+                        .filter((sig) => sig.status === "warn" || sig.status === "danger")
+                        .map((sig) => (
+                          <li key={sig.id}>
+                            <strong>{sig.label}:</strong> {sig.value}
+                          </li>
+                        ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
 
         <div className="dash-grid dash-grid-map">
           <section className="panel">

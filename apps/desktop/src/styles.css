@@ -5072,3 +5072,242 @@ button.usage-col-footer .usage-more-icon {
   color: var(--text-1);
   font-weight: 600;
 }
+
+/* ---- Destinations: VPN notice and connection integrity panel ---- */
+.privacy-notice {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+  line-height: 1.45;
+}
+.privacy-notice > div {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+.privacy-pill {
+  flex: 0 0 auto;
+  align-self: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.privacy-pill.is-strong {
+  color: var(--ok);
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+}
+.privacy-pill.is-moderate {
+  color: var(--warn);
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+}
+.privacy-pill.is-weak,
+.privacy-pill.is-exposed {
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+.privacy-legend-badge {
+  margin-left: 8px;
+}
+.privacy-legend-badge.is-strong {
+  color: var(--ok);
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+}
+.privacy-legend-badge.is-moderate {
+  color: var(--warn);
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+}
+.privacy-legend-badge.is-weak,
+.privacy-legend-badge.is-exposed {
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+.privacy-panel .panel-head {
+  align-items: center;
+}
+.privacy-score {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+}
+.privacy-score-num {
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+.privacy-score-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 10.5px;
+  color: var(--text-3);
+  line-height: 1.25;
+}
+.privacy-score-meta strong {
+  font-size: 12px;
+  color: var(--text-1);
+}
+.privacy-score.is-strong {
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+}
+.privacy-score.is-strong .privacy-score-num {
+  color: var(--ok);
+}
+.privacy-score.is-moderate {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+}
+.privacy-score.is-moderate .privacy-score-num {
+  color: var(--warn);
+}
+.privacy-score.is-weak,
+.privacy-score.is-exposed {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+.privacy-score.is-weak .privacy-score-num,
+.privacy-score.is-exposed .privacy-score-num {
+  color: var(--danger);
+}
+.privacy-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(240px, 1fr);
+  gap: 14px;
+  margin-top: 12px;
+}
+.privacy-signals {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.privacy-signal {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-2);
+  padding: 10px 11px;
+  min-width: 0;
+}
+.privacy-signal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.privacy-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--text-3);
+}
+.privacy-signal.is-ok .privacy-dot {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+}
+.privacy-signal.is-info .privacy-dot {
+  background: var(--info);
+  box-shadow: 0 0 0 3px var(--info-soft);
+}
+.privacy-signal.is-warn .privacy-dot {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px var(--warn-soft);
+}
+.privacy-signal.is-danger .privacy-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+.privacy-signal.is-warn {
+  border-color: var(--warn-border);
+}
+.privacy-signal.is-danger {
+  border-color: var(--danger-border);
+}
+.privacy-signal-val {
+  margin-top: 5px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+.privacy-signal-detail {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.privacy-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.privacy-side-block {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-2);
+  padding: 11px 12px;
+}
+.privacy-side-block.privacy-side-warn {
+  border-color: var(--warn-border);
+}
+.privacy-side-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  margin-bottom: 5px;
+}
+.privacy-side-block p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.privacy-side-block ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.privacy-side-block li strong {
+  color: var(--text-1);
+  font-weight: 600;
+}
+@media (max-width: 1100px) {
+  .privacy-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .privacy-signals {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

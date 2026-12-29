@@ -82,6 +82,18 @@ export interface LocalLocation {
   egressIp?: string | null;
   /** "network" for public IP lookup, "system_timezone" for offline fallback. */
   source?: string | null;
+  region?: string | null;
+  asn?: string | null;
+  org?: string | null;
+  isp?: string | null;
+  hostname?: string | null;
+  systemTimezone?: string | null;
+  systemCountryCode?: string | null;
+  defaultRouteInterface?: string | null;
+  defaultRouteInterfaceV6?: string | null;
+  vpnServices?: string[] | null;
+  systemProxy?: string | null;
+  dnsServers?: string[] | null;
 }
 
 export interface IpGeo {
