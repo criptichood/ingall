@@ -331,23 +331,38 @@ impl FirewallBackend for MacOsBackend {
 
         #[cfg(target_os = "macos")]
         {
+            // `-F` gives machine-readable fields with the *full* command name
+            // (the default table truncates e.g. ControlCenter to "ControlCe").
             let out = Command::new("/usr/sbin/lsof")
-                .args(["-nP", "-iTCP", "-sTCP:LISTEN"])
+                .args(["-nP", "-iTCP", "-sTCP:LISTEN", "-FpcnPT"])
                 .output()
                 .map_err(|e| OsNetError::BackendFailure(format!("failed to invoke lsof: {e}")))?;
 
             let stdout = String::from_utf8_lossy(&out.stdout);
             let mut ports: Vec<ListeningPort> = Vec::new();
-            for line in stdout.lines().skip(1) {
-                let cols: Vec<&str> = line.split_whitespace().collect();
-                if cols.len() < 9 {
+            let mut pid: u32 = 0;
+            let mut process_name = String::new();
+            for line in stdout.lines() {
+                let Some((tag, value)) = line.split_at_checked(1) else {
                     continue;
-                }
-                let process_name = cols[0].to_string();
-                let pid = cols[1].parse::<u32>().unwrap_or(0);
-                let name_field = cols[8];
-                if let Some((addr_part, port_part)) = name_field.rsplit_once(':') {
-                    if let Ok(port) = port_part.parse::<u16>() {
+                };
+                match tag {
+                    "p" => {
+                        pid = value.parse::<u32>().unwrap_or(0);
+                        process_name.clear();
+                    }
+                    "c" => process_name = value.to_string(),
+                    "f" => {
+                        // New file descriptor; nothing to do until n arrives.
+                    }
+                    "n" => {
+                        // value looks like "127.0.0.1:5173", "*:7000" or "[::1]:8080".
+                        let Some((addr_part, port_part)) = value.rsplit_once(':') else {
+                            continue;
+                        };
+                        let Ok(port) = port_part.parse::<u16>() else {
+                            continue;
+                        };
                         let bind_addr = addr_part
                             .trim_start_matches('[')
                             .trim_end_matches(']')
@@ -375,6 +390,7 @@ impl FirewallBackend for MacOsBackend {
                             });
                         }
                     }
+                    _ => {}
                 }
             }
             Ok(ports)

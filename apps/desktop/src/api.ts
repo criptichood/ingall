@@ -97,6 +97,11 @@ export async function getLocalLocation(): Promise<LocalLocation | null> {
   }
 }
 
+/** Reveal an app/binary path in Finder / Explorer. */
+export async function revealPath(path: string): Promise<void> {
+  await invoke("reveal_path", { path });
+}
+
 /** Tail of the installer + daemon logs (for the in-app protection log viewer). */
 export async function readProtectionLog(): Promise<string> {
   return invoke<string>("read_protection_log");

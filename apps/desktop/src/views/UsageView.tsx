@@ -1,6 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ActiveFlow, AppIdentity, UsageHourly, formatBytes } from "../api";
-import { Icon, AppIcon, appIconPath, clamp, countryFlag, downloadTextFile, formatShortTime } from "../ui";
+import { ActiveFlow, AppIdentity, UsageHourly, formatBytes, revealPath } from "../api";
+import {
+  Icon,
+  Modal,
+  AppIcon,
+  appIconPath,
+  clamp,
+  copyText,
+  countryFlag,
+  downloadTextFile,
+  formatShortTime,
+  statusBadgeForApp,
+} from "../ui";
 
 const RANGE_OPTIONS = [
   { hours: 24, label: "24h" },
@@ -24,6 +35,30 @@ interface Bucket {
   up: number;
 }
 
+export interface UsageAppRow {
+  appId: string;
+  appName: string;
+  down: number;
+  up: number;
+  total: number;
+}
+
+export interface UsageHostRow {
+  host: string;
+  /** Resolved destination IP of the host (when known). */
+  ip: string;
+  country: string | null;
+  bytes: number;
+  /** App that transferred the most bytes to/from this host. */
+  app: string;
+  /** Number of distinct apps seen talking to this host. */
+  appCount: number;
+}
+
+type UsageMenu =
+  | { x: number; y: number; kind: "app"; app: UsageAppRow }
+  | { x: number; y: number; kind: "host"; host: UsageHostRow };
+
 export function UsageView({
   usage,
   hours,
@@ -31,6 +66,7 @@ export function UsageView({
   flows,
   apps,
   viewKey = "usage",
+  onNotify,
 }: {
   usage: UsageHourly[];
   hours: number;
@@ -39,6 +75,7 @@ export function UsageView({
   apps: AppIdentity[];
   /** View key for `data-view` (Dashboard hosts the data-usage view). */
   viewKey?: string;
+  onNotify?: (message: string, tone?: "ok" | "danger" | "warn" | "info") => void;
 }) {
   const [proto, setProto] = useState<"all" | "tcp" | "udp">("all");
   const [selectedApp, setSelectedApp] = useState<string | null>(null);
@@ -46,6 +83,8 @@ export function UsageView({
   const [hoverTip, setHoverTip] = useState<{ x: number; text: string } | null>(null);
   const [expandApps, setExpandApps] = useState(false);
   const [expandHosts, setExpandHosts] = useState(false);
+  const [menu, setMenu] = useState<UsageMenu | null>(null);
+  const [detailApp, setDetailApp] = useState<UsageAppRow | null>(null);
   const dragRef = useRef<{ handle: "start" | "end"; rect: DOMRect } | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
 
@@ -60,13 +99,65 @@ export function UsageView({
     setExpandHosts(false);
   }, [selectedApp]);
 
+  // Close the context menu on outside click / scroll / Escape.
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+
+  const openAppMenu = (e: React.MouseEvent, app: UsageAppRow) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ x: e.clientX, y: e.clientY, kind: "app", app });
+  };
+  const openHostMenu = (e: React.MouseEvent, host: UsageHostRow) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ x: e.clientX, y: e.clientY, kind: "host", host });
+  };
+  const doCopy = async (text: string, label: string) => {
+    const ok = await copyText(text);
+    onNotify?.(ok ? `Copied ${label}` : "Could not copy to the clipboard", ok ? "ok" : "danger");
+    setMenu(null);
+  };
+  const doReveal = async (path: string) => {
+    setMenu(null);
+    try {
+      await revealPath(path);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : String(err), "danger");
+    }
+  };
+
+  const detailInfo = detailApp ? apps.find((a) => a.app_id === detailApp.appId) ?? null : null;
+  const detailPath = detailApp ? appIconPath(apps, detailApp.appId, detailApp.appName) : null;
+  const detailFlows = useMemo(() => {
+    if (!detailApp) return [] as ActiveFlow[];
+    return flows
+      .filter((f) => f.app_id === detailApp.appId || f.app_name === detailApp.appName)
+      .sort((a, b) => b.last_seen_ts_ms - a.last_seen_ts_ms);
+  }, [flows, detailApp]);
+
   const filtered = useMemo(
     () => usage.filter((u) => proto === "all" || u.proto === proto),
     [usage, proto],
   );
 
   /* ---- app aggregation ---- */
-  const appRows = useMemo(() => {
+  const appRows = useMemo<UsageAppRow[]>(() => {
     const map = new Map<string, { appId: string; appName: string; down: number; up: number }>();
     for (const u of filtered) {
       const cur = map.get(u.app_id) || { appId: u.app_id, appName: u.app_name, down: 0, up: 0 };
@@ -125,17 +216,50 @@ export function UsageView({
         )}`;
 
   /* ---- hosts from active flows ---- */
-  const hosts = useMemo(() => {
+  const hosts = useMemo<UsageHostRow[]>(() => {
     const byApp = selectedApp ? appRows.find((r) => r.appId === selectedApp) : null;
-    const source = byApp ? flows.filter((f) => f.app_name === byApp.appName) : flows;
-    const map = new Map<string, { host: string; country: string | null; bytes: number; app: string }>();
+    const source = byApp
+      ? flows.filter((f) => f.app_id === byApp.appId || f.app_name === byApp.appName)
+      : flows;
+    const map = new Map<
+      string,
+      {
+        host: string;
+        ip: string;
+        country: string | null;
+        bytes: number;
+        apps: Map<string, number>;
+      }
+    >();
     for (const f of source) {
       const host = f.dest_host || f.dest_ip;
-      const cur = map.get(host) || { host, country: f.country, bytes: 0, app: f.app_name };
-      cur.bytes += f.bytes_in + f.bytes_out;
+      const cur = map.get(host) || {
+        host,
+        ip: f.dest_ip || "",
+        country: f.country,
+        bytes: 0,
+        apps: new Map<string, number>(),
+      };
+      const flowBytes = f.bytes_in + f.bytes_out;
+      cur.bytes += flowBytes;
+      if (!cur.ip && f.dest_ip) cur.ip = f.dest_ip;
+      cur.apps.set(f.app_name, (cur.apps.get(f.app_name) || 0) + flowBytes);
+      if (!cur.country && f.country) cur.country = f.country;
       map.set(host, cur);
     }
-    return Array.from(map.values()).sort((a, b) => b.bytes - a.bytes);
+    return Array.from(map.values())
+      .map((r) => {
+        const ranked = Array.from(r.apps.entries()).sort((a, b) => b[1] - a[1]);
+        return {
+          host: r.host,
+          ip: r.ip,
+          country: r.country,
+          bytes: r.bytes,
+          app: ranked[0]?.[0] || "Unknown app",
+          appCount: r.apps.size,
+        };
+      })
+      .sort((a, b) => b.bytes - a.bytes);
   }, [flows, selectedApp, appRows]);
 
   /* ---- traffic types ---- */
@@ -456,8 +580,9 @@ export function UsageView({
                     key={r.appId}
                     className={`usage-item ${selectedApp === r.appId ? "is-selected" : ""}`}
                     aria-pressed={selectedApp === r.appId}
-                    title={`Filter hosts for ${r.appName}`}
+                    title={`Filter hosts for ${r.appName} · right-click for details`}
                     onClick={() => setSelectedApp(selectedApp === r.appId ? null : r.appId)}
+                    onContextMenu={(e) => openAppMenu(e, r)}
                   >
                     <AppIcon name={r.appName} path={appIconPath(apps, r.appId, r.appName)} size="is-sm" />
                     <span className="usage-item-main">
@@ -527,7 +652,12 @@ export function UsageView({
               </div>
               <div className="usage-col-body usage-list-body">
                 {(expandHosts ? hosts : hosts.slice(0, 8)).map((h) => (
-                  <div className="usage-item usage-item-static" key={h.host}>
+                  <div
+                    className="usage-item usage-item-static"
+                    key={h.host}
+                    title={`${h.host} — ${h.app}${h.appCount > 1 ? ` +${h.appCount - 1} more` : ""} · right-click to copy or see details`}
+                    onContextMenu={(e) => openHostMenu(e, h)}
+                  >
                     <span className="flag usage-flag">{countryFlag(h.country)}</span>
                     <span className="usage-item-main">
                       <span className="usage-item-top">
@@ -536,13 +666,9 @@ export function UsageView({
                         </span>
                         <span className="usage-item-val">{formatBytes(h.bytes)}</span>
                       </span>
-                      <span className="usage-item-bar">
-                        <i
-                          style={{
-                            width: `${clamp((h.bytes / (hosts[0]?.bytes || 1)) * 100, 3, 100)}%`,
-                            background: "var(--accent)",
-                          }}
-                        />
+                      <span className="usage-item-sub usage-host-app" title={h.app}>
+                        {h.app}
+                        {h.appCount > 1 ? ` +${h.appCount - 1}` : ""}
                       </span>
                     </span>
                   </div>
@@ -591,7 +717,7 @@ export function UsageView({
                 <span>Traffic type</span>
                 <span className="usage-col-meta">{typeRows.length}</span>
               </div>
-              <div className="usage-col-body">
+              <div className="usage-col-body usage-list-body">
                 {typeRows.map((tr) => (
                   <div className="usage-item usage-item-static" key={tr.key}>
                     <span className="usage-type-dot" style={{ background: tr.color }} />
@@ -715,6 +841,276 @@ export function UsageView({
           </div>
         </section>
       </div>
+
+      {menu && (
+        <div
+          className="ctx-menu"
+          role="menu"
+          style={{
+            left: Math.max(8, Math.min(menu.x, window.innerWidth - 230)),
+            top: Math.max(8, Math.min(menu.y, window.innerHeight - 190)),
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {menu.kind === "app" ? (
+            <>
+              <div className="ctx-menu-title">{menu.app.appName}</div>
+              <button
+                type="button"
+                className="ctx-item"
+                role="menuitem"
+                onClick={() => {
+                  setDetailApp(menu.app);
+                  setMenu(null);
+                }}
+              >
+                <Icon name="eye" className="icon-sm" />
+                <span>App details…</span>
+              </button>
+              {(() => {
+                const info = apps.find((a) => a.app_id === menu.app.appId);
+                const path = appIconPath(apps, menu.app.appId, menu.app.appName);
+                return (
+                  <>
+                    {path && (
+                      <button type="button" className="ctx-item" role="menuitem" onClick={() => void doReveal(path)}>
+                        <Icon name="external" className="icon-sm" />
+                        <span>Reveal in Finder</span>
+                      </button>
+                    )}
+                    {path && (
+                      <button type="button" className="ctx-item" role="menuitem" onClick={() => void doCopy(path, "app path")}>
+                        <Icon name="link" className="icon-sm" />
+                        <span>Copy install path</span>
+                      </button>
+                    )}
+                    {info?.bundle_id && (
+                      <button
+                        type="button"
+                        className="ctx-item"
+                        role="menuitem"
+                        onClick={() => void doCopy(info.bundle_id as string, "bundle ID")}
+                      >
+                        <Icon name="link" className="icon-sm" />
+                        <span>Copy bundle ID</span>
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
+              {(() => {
+                const appHosts = Array.from(
+                  new Set(
+                    flows
+                      .filter((f) => f.app_id === menu.app.appId || f.app_name === menu.app.appName)
+                      .map((f) => f.dest_host || f.dest_ip),
+                  ),
+                );
+                return appHosts.length ? (
+                  <button
+                    type="button"
+                    className="ctx-item"
+                    role="menuitem"
+                    onClick={() => void doCopy(appHosts.join("\n"), `${appHosts.length} active host${appHosts.length === 1 ? "" : "s"}`)}
+                  >
+                    <Icon name="link" className="icon-sm" />
+                    <span>Copy active hosts ({appHosts.length})</span>
+                  </button>
+                ) : null;
+              })()}
+              <button type="button" className="ctx-item" role="menuitem" onClick={() => void doCopy(menu.app.appName, "app name")}>
+                <Icon name="link" className="icon-sm" />
+                <span>Copy app name</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="ctx-menu-title mono">{menu.host.host}</div>
+              <button type="button" className="ctx-item" role="menuitem" onClick={() => void doCopy(menu.host.host, "host address")}>
+                <Icon name="link" className="icon-sm" />
+                <span>Copy host address</span>
+              </button>
+              {menu.host.ip && menu.host.ip !== menu.host.host && (
+                <button type="button" className="ctx-item" role="menuitem" onClick={() => void doCopy(menu.host.ip, "IP address")}>
+                  <Icon name="link" className="icon-sm" />
+                  <span>Copy IP address ({menu.host.ip})</span>
+                </button>
+              )}
+              {menu.host.ip && menu.host.ip !== menu.host.host && (
+                <button
+                  type="button"
+                  className="ctx-item"
+                  role="menuitem"
+                  onClick={() => void doCopy(`${menu.host.host} (${menu.host.ip})`, "host + IP")}
+                >
+                  <Icon name="link" className="icon-sm" />
+                  <span>Copy host + IP</span>
+                </button>
+              )}
+              {menu.host.country && (
+                <button
+                  type="button"
+                  className="ctx-item"
+                  role="menuitem"
+                  onClick={() => void doCopy(`${menu.host.host} (${menu.host.country})`, "host + country")}
+                >
+                  <Icon name="link" className="icon-sm" />
+                  <span>Copy host + country</span>
+                </button>
+              )}
+              {(() => {
+                const appRow = appRows.find((r) => r.appName === menu.host.app);
+                return appRow ? (
+                  <button
+                    type="button"
+                    className="ctx-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setDetailApp(appRow);
+                      setMenu(null);
+                    }}
+                  >
+                    <Icon name="eye" className="icon-sm" />
+                    <span>Details for {appRow.appName}…</span>
+                  </button>
+                ) : null;
+              })()}
+            </>
+          )}
+        </div>
+      )}
+
+      {detailApp && (
+        <Modal
+          title={detailApp.appName}
+          sub={detailInfo?.bundle_id || detailInfo?.app_id || detailApp.appId}
+          icon="grid"
+          tone="accent"
+          wide
+          onClose={() => setDetailApp(null)}
+          footer={
+            <>
+              <button className="btn btn-secondary" onClick={() => setDetailApp(null)}>
+                Close
+              </button>
+              {detailPath && (
+                <button className="btn btn-secondary" onClick={() => void doReveal(detailPath)}>
+                  <Icon name="external" className="icon-sm" />
+                  <span>Reveal in Finder</span>
+                </button>
+              )}
+              {detailPath && (
+                <button
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    const ok = await copyText(detailPath);
+                    onNotify?.(ok ? "Copied install path" : "Could not copy", ok ? "ok" : "danger");
+                  }}
+                >
+                  <Icon name="link" className="icon-sm" />
+                  <span>Copy install path</span>
+                </button>
+              )}
+            </>
+          }
+        >
+          <div className="app-detail">
+            <div className="app-detail-head">
+              <AppIcon name={detailApp.appName} path={detailPath} size="is-lg" />
+              <div className="app-detail-head-main">
+                <div className="app-detail-name">{detailApp.appName}</div>
+                <div className="app-detail-meta">
+                  {detailInfo ? (
+                    <span className={`badge ${statusBadgeForApp(detailInfo.isolated).cls}`}>
+                      {statusBadgeForApp(detailInfo.isolated).label}
+                    </span>
+                  ) : (
+                    <span className="badge badge-muted">Not in app list</span>
+                  )}
+                  {detailInfo?.signer && <span className="muted">Signed by {detailInfo.signer}</span>}
+                  {detailInfo?.signature_mismatch && (
+                    <span className="badge badge-danger badge-dot">Signature mismatch</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="kv">
+              <div className="kv-row">
+                <span className="kv-key">Install location</span>
+                <span className="kv-val mono app-detail-path" title={detailPath || undefined}>
+                  {detailPath || "Unknown (process is no longer running)"}
+                </span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-key">App ID</span>
+                <span className="kv-val mono">{detailInfo?.app_id || detailApp.appId}</span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-key">Bundle ID</span>
+                <span className="kv-val mono">{detailInfo?.bundle_id || "—"}</span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-key">Usage in view</span>
+                <span className="kv-val mono">
+                  {formatBytes(detailApp.total * share)} (↓ {formatBytes(detailApp.down * share)} · ↑{" "}
+                  {formatBytes(detailApp.up * share)})
+                </span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-key">Active connections</span>
+                <span className="kv-val mono">{detailFlows.length}</span>
+              </div>
+            </div>
+
+            <div className="app-detail-section-title">Active connections &amp; destinations</div>
+            {detailFlows.length > 0 ? (
+              <div className="table-wrap table-wrap-flat app-detail-table">
+                <table className="data-table data-table-compact">
+                  <thead>
+                    <tr>
+                      <th>Host / IP</th>
+                      <th>Port</th>
+                      <th>Proto</th>
+                      <th>Dir</th>
+                      <th>Transferred</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detailFlows.slice(0, 20).map((f) => (
+                      <tr key={f.flow_id}>
+                        <td>
+                          <div className="cell-mono ellipsis" style={{ maxWidth: 210 }} title={f.dest_host || f.dest_ip}>
+                            {f.dest_host || f.dest_ip}
+                          </div>
+                          {f.dest_host && <div className="cell-sub mono">{f.dest_ip}</div>}
+                        </td>
+                        <td className="cell-mono">{f.dest_port}</td>
+                        <td className="cell-mono">{f.protocol.toUpperCase()}</td>
+                        <td>
+                          {f.direction === "inbound" ? (
+                            <span className="badge badge-accent">Inbound</span>
+                          ) : (
+                            <span className="badge badge-ok">Outbound</span>
+                          )}
+                        </td>
+                        <td className="cell-mono">
+                          ↓ {formatBytes(f.bytes_in)} · ↑ {formatBytes(f.bytes_out)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="usage-empty">
+                No active connections right now. The install location above is where this app runs from — compare it
+                with the vendor’s expected path to spot renamed or disguised copies.
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
     </section>
   );
 }

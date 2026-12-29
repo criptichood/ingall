@@ -492,6 +492,46 @@ fn install_protection() -> Result<String, String> {
     }
 }
 
+/// Reveal a file/app path in the system file manager (Finder / Explorer / xdg-open).
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    if path.trim().is_empty() || !std::path::Path::new(&path).exists() {
+        return Err(format!("Path not found: {path}"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("/usr/bin/open")
+            .args(["-R", &path])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Finder could not reveal the path".into())
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{path}"))
+            .status()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dir = std::path::Path::new(&path)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from(&path));
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .status()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
 /// Last lines of the installer / daemon logs, for the in-app "Protection log"
 /// viewer (so failures can be copied without opening /Library/Logs manually).
 #[tauri::command]
@@ -618,7 +658,8 @@ fn main() {
             get_local_location,
             lookup_ips,
             install_protection,
-            read_protection_log
+            read_protection_log,
+            reveal_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ingall desktop shell");

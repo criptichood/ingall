@@ -21,6 +21,31 @@ const LOLBIN_NAMES: &[&str] = &[
     "scp",
 ];
 
+/// Loopback / link-local / multicast listening addresses are not reachable from
+/// other LAN devices; never report them as network-exposed.
+fn is_local_bind(addr: &str) -> bool {
+    let a = addr.trim_matches(|c| c == '[' || c == ']');
+    if a == "localhost" {
+        return true;
+    }
+    if let Ok(ip) = a.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_unspecified() || v4.is_link_local() || v4.is_multicast()
+            }
+            std::net::IpAddr::V6(v6) => {
+                let first = v6.segments()[0];
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (first & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    let lower = a.to_ascii_lowercase();
+    lower.starts_with("fe80:") || lower.starts_with("127.") || lower == "::1"
+}
+
 /// Deterministic, offline Threat Sweep engine (Phase 5).
 /// Never relies on an LLM and never auto-blocks without explicit user/policy action.
 pub fn run_deterministic_sweep(
@@ -32,26 +57,79 @@ pub fn run_deterministic_sweep(
     let now_ms = Utc::now().timestamp_millis();
     let mut findings = Vec::new();
 
-    // 1. Network-exposed listening ports (deduplicated by pid + port)
-    let mut seen_ports = std::collections::HashSet::new();
-    for p in ports.iter().filter(|p| p.exposed) {
-        if !seen_ports.insert((p.pid, p.port)) {
+    // 1. Network-exposed listening ports, grouped per process.
+    //    Link-local (fe80::/169.254), loopback and multicast binds are local-only
+    //    and skipped even if a backend flags them. Ports already covered by an
+    //    enabled localhost-only listening_port rule arrive as `exposed=false`.
+    struct ExposedProc {
+        ports: std::collections::BTreeMap<u16, (String, String)>, // port -> (protocol, bind)
+    }
+    let mut exposed_by_proc: std::collections::BTreeMap<(String, u32), ExposedProc> =
+        std::collections::BTreeMap::new();
+    for p in ports {
+        if !p.exposed || is_local_bind(&p.bind_addr) {
             continue;
         }
+        let proto = match p.protocol {
+            ingall_core::Protocol::Tcp => "TCP",
+            ingall_core::Protocol::Udp => "UDP",
+            ingall_core::Protocol::Any => "TCP/UDP",
+        };
+        let entry = exposed_by_proc
+            .entry((p.process_name.clone(), p.pid))
+            .or_insert_with(|| ExposedProc {
+                ports: std::collections::BTreeMap::new(),
+            });
+        entry
+            .ports
+            .entry(p.port)
+            .or_insert_with(|| (proto.to_string(), p.bind_addr.clone()));
+    }
+    for ((process_name, pid), proc_ports) in exposed_by_proc {
+        let port_list: Vec<String> = proc_ports
+            .ports
+            .iter()
+            .map(|(port, (proto, bind))| format!(":{port} ({proto}, {bind})"))
+            .collect();
+        let short_list: Vec<String> = proc_ports
+            .ports
+            .keys()
+            .take(6)
+            .map(|port| format!(":{port}"))
+            .collect();
+        let more = proc_ports.ports.len().saturating_sub(short_list.len());
+        let title_ports = if more > 0 {
+            format!("{} +{more} more", short_list.join(", "))
+        } else {
+            short_list.join(", ")
+        };
+        let n = proc_ports.ports.len();
         findings.push(ThreatFinding {
-            id: format!("sweep-port-{}-{}", p.pid, p.port),
+            id: format!("sweep-ports-{pid}"),
             severity: "high".into(),
             category: "exposed_port".into(),
-            title: format!("Network-exposed listening port :{}", p.port),
-            detail: format!(
-                "Process '{}' (PID {}) is listening on {}:{} (non-loopback).",
-                p.process_name, p.pid, p.bind_addr, p.port
+            title: format!(
+                "{process_name} is listening on {} network-reachable port{}: {title_ports}",
+                n,
+                if n == 1 { "" } else { "s" }
             ),
-            app_name: p.process_name.clone(),
-            pid: Some(p.pid),
+            detail: format!(
+                "Process '{}' (PID {}) accepts connections reachable from other devices on: {}.",
+                process_name,
+                pid,
+                port_list.join(", ")
+            ),
+            app_name: process_name.clone(),
+            pid: Some(pid),
             remediation: format!(
-                "Add a localhost_only inbound listening_port rule for port {} or bind the service to 127.0.0.1.",
-                p.port
+                "Add localhost-only inbound rules for {} (or bind the service to 127.0.0.1) if it only needs local access.",
+                proc_ports
+                    .ports
+                    .keys()
+                    .take(6)
+                    .map(|port| format!(":{port}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             ts_ms: now_ms,
         });

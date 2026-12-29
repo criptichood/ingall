@@ -1022,18 +1022,37 @@ impl DaemonService {
 
     /// Deterministic Threat Sweep heuristics (delegated to `ingall-sweep`).
     fn compute_deterministic_sweep(&self) -> Vec<ThreatFinding> {
-        let ports = self.backend.list_listening_ports().unwrap_or_default();
+        let mut ports = self.backend.list_listening_ports().unwrap_or_default();
         let native_fw = self.backend.observe_native_firewall().ok();
-        let (apps, alerts) = self
+        let (apps, alerts, rules) = self
             .storage
             .lock()
             .map(|g| {
                 (
                     g.list_apps().unwrap_or_default(),
                     g.list_blocked_events(100).unwrap_or_default(),
+                    g.list_rules().unwrap_or_default(),
                 )
             })
             .unwrap_or_default();
+
+        // Ports already covered by an enabled localhost-only inbound rule are
+        // mitigated and must not keep showing up as exposed-port findings.
+        let restricted_ports: std::collections::HashSet<u16> = rules
+            .iter()
+            .filter(|r| {
+                r.enabled
+                    && r.action == RuleAction::Block
+                    && r.scope == RuleScope::ListeningPort
+                    && r.match_criteria.localhost_only
+            })
+            .filter_map(|r| r.match_criteria.port)
+            .collect();
+        for p in &mut ports {
+            if restricted_ports.contains(&p.port) {
+                p.exposed = false;
+            }
+        }
 
         run_deterministic_sweep(&apps, &ports, &alerts, native_fw.as_ref())
     }

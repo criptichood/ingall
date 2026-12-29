@@ -1072,6 +1072,7 @@ export function App() {
                   flows={flows}
                   apps={apps}
                   viewKey="dashboard"
+                  onNotify={notify}
                 />
               )}
               {view === "firewall" && (
@@ -1106,6 +1107,10 @@ export function App() {
                   onRunSweep={runSweep}
                   blockedCount={status?.blocked_events_count ?? 0}
                   onClearAlerts={clearAlerts}
+                  onRestrictPort={(port) => {
+                    const target = ports.find((p) => p.port === port);
+                    return target ? lockPortLocalhost(target) : Promise.resolve();
+                  }}
                 />
               )}
               {view === "rules" && (
