@@ -34,9 +34,9 @@ export function McpView({
         <div className="page-head page-head-compact">
           <div>
             <p className="page-sub" style={{ marginTop: 0 }}>
-              Connect your own local MCP agent to read posture data, scan network activity, and manage rules.
-              Access is off by default, requires a named grant created here, and only exists while that grant is
-              active and not suspended.
+              Connect your own local MCP agents to read posture data, scan network activity, and manage rules.
+              Create one named grant per agent; each has its own token, expiry, and suspend or remove controls.
+              Expired grants keep their token and can be extended without reconfiguring the agent.
             </p>
           </div>
         </div>

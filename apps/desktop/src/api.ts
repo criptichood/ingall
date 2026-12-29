@@ -133,8 +133,22 @@ export async function setSystemTimezone(timezone: string): Promise<string> {
   return invoke<string>("set_system_timezone", { timezone });
 }
 
+export interface McpGrant {
+  grantId: string;
+  name: string;
+  endpoint: string | null;
+  token: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  remainingSecs: number;
+  expired: boolean;
+  suspended: boolean;
+  active: boolean;
+}
+
 export interface McpSession {
   sessionId: string;
+  grantId: string;
   grantName: string;
   clientName: string;
   clientVersion: string;
@@ -147,6 +161,7 @@ export interface McpSession {
 
 export interface McpAuditEntry {
   tsMs: number;
+  grantId: string | null;
   grantName: string | null;
   sessionId: string | null;
   clientName: string | null;
@@ -156,16 +171,8 @@ export interface McpAuditEntry {
 }
 
 export interface McpStatus {
-  active: boolean;
-  grantName: string | null;
-  suspended: boolean;
-  endpoint: string | null;
-  token: string | null;
   port: number | null;
-  enabledAtMs: number | null;
-  expiresAtMs: number | null;
-  remainingSecs: number | null;
-  durationSecs: number | null;
+  grants: McpGrant[];
   sessions: McpSession[];
   audit: McpAuditEntry[];
 }
@@ -174,20 +181,24 @@ export async function mcpStatus(): Promise<McpStatus> {
   return invoke<McpStatus>("mcp_status");
 }
 
-export async function mcpEnable(name: string, durationSecs: number): Promise<McpStatus> {
-  return invoke<McpStatus>("mcp_enable", { name, durationSecs });
+export async function mcpCreateGrant(name: string, durationSecs: number): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_create_grant", { name, durationSecs });
 }
 
-export async function mcpDisable(): Promise<McpStatus> {
-  return invoke<McpStatus>("mcp_disable");
+export async function mcpExtendGrant(grantId: string, extraSecs: number): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_extend_grant", { grantId, extraSecs });
+}
+
+export async function mcpSuspendGrant(grantId: string, suspended: boolean): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_suspend_grant", { grantId, suspended });
+}
+
+export async function mcpRemoveGrant(grantId: string): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_remove_grant", { grantId });
 }
 
 export async function mcpSuspendSession(sessionId: string, suspended: boolean): Promise<McpStatus> {
   return invoke<McpStatus>("mcp_suspend_session", { sessionId, suspended });
-}
-
-export async function mcpSuspendAccess(suspended: boolean): Promise<McpStatus> {
-  return invoke<McpStatus>("mcp_suspend_access", { suspended });
 }
 
 export async function lookupIps(ips: string[]): Promise<IpGeo[]> {

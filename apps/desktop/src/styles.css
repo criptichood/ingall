@@ -5941,3 +5941,147 @@ button.usage-col-footer .usage-more-icon {
     width: 100%;
   }
 }
+
+/* MCP multi-grant management */
+.mcp-create-box {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mcp-grant-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+}
+.mcp-empty-box {
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  padding: 18px;
+  text-align: center;
+  line-height: 1.5;
+}
+.mcp-grant-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mcp-grant-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.mcp-grant-card.is-active {
+  border-left: 3px solid var(--ok);
+}
+.mcp-grant-card.is-suspended {
+  border-left: 3px solid var(--warn);
+}
+.mcp-grant-card.is-expired {
+  border-left: 3px solid var(--danger);
+}
+.mcp-grant-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.mcp-grant-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.mcp-grant-name {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+.mcp-grant-sessions {
+  font-size: 11px;
+}
+.mcp-grant-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mcp-grant-meta {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+.mcp-cred-hidden {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface-1);
+}
+.mcp-cred-hidden-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mcp-cred-hidden-copy .icon {
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+.mcp-cred-hidden-copy div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mcp-cred-hidden-copy strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.mcp-cred-hidden-copy span {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.mcp-cred-done {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+}
+.mcp-extend-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mcp-extend-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+.mcp-custom-field {
+  width: 120px;
+}

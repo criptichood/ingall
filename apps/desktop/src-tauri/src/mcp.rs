@@ -1,8 +1,9 @@
 //! Local-only MCP (Model Context Protocol) server for agent access.
 //!
 //! Security model:
-//! - Listener binds 127.0.0.1 only, starts only while a token grant is active,
-//!   and stops automatically when the grant expires or is revoked.
+//! - Listener binds 127.0.0.1 only and exists only while at least one named
+//!   grant exists; removing the last grant closes it. Expired/suspended grants
+//!   reject every request until extended/resumed or removed.
 //! - Every request requires `Authorization: Bearer <random token>`, compared in
 //!   constant time. Tokens live in memory only and are never written to disk.
 //! - Grants must be named by the user before a token is generated.
@@ -28,22 +29,25 @@ use tokio::net::{TcpListener, TcpStream};
 const MCP_PREFERRED_PORT: u16 = 47123;
 const MCP_MAX_AUDIT: usize = 120;
 const MCP_MAX_SESSIONS: usize = 20;
+const MCP_MAX_GRANTS: usize = 20;
 const MCP_MAX_DURATION_SECS: u64 = 30 * 24 * 3600;
 
 #[derive(Debug, Clone)]
 struct McpGrant {
+    id: String,
     name: String,
     token: String,
     created_at_ms: u64,
     expires_at_ms: u64,
-    duration_secs: u64,
     suspended: bool,
+    expired_logged: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpSessionView {
     session_id: String,
+    grant_id: String,
     grant_name: String,
     client_name: String,
     client_version: String,
@@ -58,6 +62,7 @@ pub struct McpSessionView {
 #[serde(rename_all = "camelCase")]
 pub struct McpAuditEntry {
     ts_ms: u64,
+    grant_id: Option<String>,
     grant_name: Option<String>,
     session_id: Option<String>,
     client_name: Option<String>,
@@ -68,24 +73,31 @@ pub struct McpAuditEntry {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct McpStatus {
-    active: bool,
-    grant_name: Option<String>,
-    suspended: bool,
+pub struct McpGrantView {
+    grant_id: String,
+    name: String,
     endpoint: Option<String>,
-    token: Option<String>,
+    token: String,
+    created_at_ms: u64,
+    expires_at_ms: u64,
+    remaining_secs: u64,
+    expired: bool,
+    suspended: bool,
+    active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpStatus {
     port: Option<u16>,
-    enabled_at_ms: Option<u64>,
-    expires_at_ms: Option<u64>,
-    remaining_secs: Option<u64>,
-    duration_secs: Option<u64>,
+    grants: Vec<McpGrantView>,
     sessions: Vec<McpSessionView>,
     audit: Vec<McpAuditEntry>,
 }
 
 #[derive(Default)]
 struct McpState {
-    grant: Option<McpGrant>,
+    grants: Vec<McpGrant>,
     sessions: Vec<McpSessionView>,
     audit: VecDeque<McpAuditEntry>,
     port: Option<u16>,
@@ -148,6 +160,7 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 
 fn push_audit_entry(
     st: &mut McpState,
+    grant_id: Option<String>,
     grant_name: Option<String>,
     session_id: Option<String>,
     client_name: Option<String>,
@@ -157,6 +170,7 @@ fn push_audit_entry(
 ) {
     st.audit.push_front(McpAuditEntry {
         ts_ms: now_ms(),
+        grant_id,
         grant_name,
         session_id,
         client_name,
@@ -167,80 +181,81 @@ fn push_audit_entry(
     st.audit.truncate(MCP_MAX_AUDIT);
 }
 
-fn push_audit(
+fn push_audit_for_grant(
     st: &mut McpState,
+    grant_id: Option<&str>,
     session_id: Option<String>,
     client_name: Option<String>,
     tool: &str,
     detail: String,
     ok: bool,
 ) {
-    let grant_name = st.grant.as_ref().map(|g| g.name.clone());
-    push_audit_entry(st, grant_name, session_id, client_name, tool, detail, ok);
+    let gid = grant_id.map(str::to_string);
+    let gname = gid
+        .as_ref()
+        .and_then(|id| st.grants.iter().find(|g| &g.id == id))
+        .map(|g| g.name.clone());
+    push_audit_entry(st, gid, gname, session_id, client_name, tool, detail, ok);
 }
 
-fn prune_grant(st: &mut McpState) {
+/// Mark newly expired grants in the audit log. Expired grants stay in memory
+/// (with their token) so the user can extend the same grant without re-creating
+/// it or losing its name/session history; requests are rejected until extended.
+fn mark_expiries(st: &mut McpState) {
     let now = now_ms();
-    let expired = st
-        .grant
-        .as_ref()
-        .map(|g| now >= g.expires_at_ms)
-        .unwrap_or(false);
-    if expired {
-        let grant_name = st.grant.as_ref().map(|g| g.name.clone());
-        st.grant = None;
+    let newly: Vec<(String, String)> = st
+        .grants
+        .iter_mut()
+        .filter_map(|g| {
+            if now >= g.expires_at_ms && !g.expired_logged {
+                g.expired_logged = true;
+                Some((g.id.clone(), g.name.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for (gid, name) in newly {
         push_audit_entry(
             st,
-            grant_name,
+            Some(gid),
+            Some(name.clone()),
             None,
             None,
-            "token_expired",
-            "MCP access expired automatically".into(),
+            "grant_expired",
+            format!("Grant '{name}' expired; access is suspended until extended or removed"),
             true,
         );
     }
 }
 
 fn build_status_locked(st: &mut McpState) -> McpStatus {
-    prune_grant(st);
+    mark_expiries(st);
     let now = now_ms();
-    let (
-        active,
-        grant_name,
-        suspended,
-        endpoint,
-        token,
-        enabled_at_ms,
-        expires_at_ms,
-        remaining_secs,
-        duration_secs,
-    ) = if let Some(g) = &st.grant {
-        let endpoint = st.port.map(|p| format!("http://127.0.0.1:{p}/mcp"));
-        (
-            true,
-            Some(g.name.clone()),
-            g.suspended,
-            endpoint,
-            Some(g.token.clone()),
-            Some(g.created_at_ms),
-            Some(g.expires_at_ms),
-            Some(g.expires_at_ms.saturating_sub(now) / 1000),
-            Some(g.duration_secs),
-        )
-    } else {
-        (false, None, false, None, None, None, None, None, None)
-    };
+    let port = st.port;
+    let endpoint = port.map(|p| format!("http://127.0.0.1:{p}/mcp"));
+    let grants = st
+        .grants
+        .iter()
+        .map(|g| {
+            let expired = now >= g.expires_at_ms;
+            McpGrantView {
+                grant_id: g.id.clone(),
+                name: g.name.clone(),
+                endpoint: endpoint.clone(),
+                token: g.token.clone(),
+                created_at_ms: g.created_at_ms,
+                expires_at_ms: g.expires_at_ms,
+                remaining_secs: g.expires_at_ms.saturating_sub(now) / 1000,
+                expired,
+                suspended: g.suspended,
+                active: !expired && !g.suspended,
+            }
+        })
+        .collect();
     McpStatus {
-        active,
-        grant_name,
-        suspended,
-        endpoint,
-        token,
-        port: st.port,
-        enabled_at_ms,
-        expires_at_ms,
-        remaining_secs,
-        duration_secs,
+        port,
+        grants,
         sessions: st.sessions.clone(),
         audit: st.audit.iter().cloned().collect(),
     }
@@ -266,70 +281,86 @@ fn validate_grant_name(raw: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn mcp_enable(name: String, duration_secs: u64) -> Result<McpStatus, String> {
+pub async fn mcp_create_grant(name: String, duration_secs: u64) -> Result<McpStatus, String> {
     let name = validate_grant_name(&name)?;
     if !(60..=MCP_MAX_DURATION_SECS).contains(&duration_secs) {
         return Err("Duration must be between 1 minute and 30 days.".to_string());
     }
+    let id = format!("grant-{}", random_session_id());
     let now = now_ms();
     let grant = McpGrant {
+        id: id.clone(),
         name: name.clone(),
         token: random_token(),
         created_at_ms: now,
         expires_at_ms: now.saturating_add(duration_secs.saturating_mul(1000)),
-        duration_secs,
         suspended: false,
+        expired_logged: false,
     };
     {
         let mut st = state().lock().unwrap();
-        let previous = st.grant.as_ref().map(|g| g.name.clone());
-        if let Some(prev) = previous {
-            push_audit(
-                &mut st,
-                None,
-                None,
-                "token_rotated",
-                format!("Previous grant '{prev}' replaced by '{name}'"),
-                true,
-            );
+        if st.grants.len() >= MCP_MAX_GRANTS {
+            return Err(format!(
+                "Maximum of {MCP_MAX_GRANTS} MCP grants reached. Remove one first."
+            ));
         }
-        st.grant = Some(grant);
-        st.sessions.clear();
-        push_audit(
+        if st.grants.iter().any(|g| g.name.eq_ignore_ascii_case(&name)) {
+            return Err(format!(
+                "An MCP grant named '{name}' already exists. Choose another name or remove it first."
+            ));
+        }
+        st.grants.push(grant);
+        let grant_name = st
+            .grants
+            .iter()
+            .find(|g| g.id == id)
+            .map(|g| g.name.clone());
+        push_audit_entry(
             &mut st,
+            Some(id.clone()),
+            grant_name,
             None,
             None,
-            "token_enabled",
-            format!("Grant '{name}' created for {} minute(s)", (duration_secs / 60).max(1)),
+            "grant_created",
+            format!(
+                "Grant '{name}' created for {} minute(s)",
+                (duration_secs / 60).max(1)
+            ),
             true,
         );
     }
     if let Err(err) = ensure_server().await {
         let mut st = state().lock().unwrap();
-        st.grant = None;
-        st.server_running = false;
-        st.port = None;
+        st.grants.retain(|g| g.id != id);
+        push_audit_entry(
+            &mut st,
+            Some(id.clone()),
+            Some(name.clone()),
+            None,
+            None,
+            "grant_create_failed",
+            err.clone(),
+            false,
+        );
         return Err(err);
     }
     Ok(status())
 }
 
 #[tauri::command]
-pub fn mcp_disable() -> McpStatus {
+pub fn mcp_remove_grant(grant_id: String) -> McpStatus {
     let mut st = state().lock().unwrap();
-    let name = st.grant.as_ref().map(|g| g.name.clone());
-    if name.is_some() {
-        st.grant = None;
+    if let Some(pos) = st.grants.iter().position(|g| g.id == grant_id) {
+        let removed = st.grants.remove(pos);
+        st.sessions.retain(|s| s.grant_id != removed.id);
         push_audit_entry(
             &mut st,
-            name.clone(),
+            Some(removed.id.clone()),
+            Some(removed.name.clone()),
             None,
             None,
-            "token_revoked",
-            format!(
-                "Grant '{}' revoked by user",
-                name.unwrap_or_else(|| "unnamed".to_string())
-            ),
+            "grant_removed",
+            format!("Grant '{}' removed; token revoked", removed.name),
             true,
         );
     }
@@ -337,29 +368,78 @@ pub fn mcp_disable() -> McpStatus {
 }
 
 #[tauri::command]
-pub fn mcp_suspend_access(suspended: bool) -> Result<McpStatus, String> {
+pub async fn mcp_extend_grant(grant_id: String, extra_secs: u64) -> Result<McpStatus, String> {
+    if !(60..=MCP_MAX_DURATION_SECS).contains(&extra_secs) {
+        return Err("Extension must be between 1 minute and 30 days.".to_string());
+    }
+    {
+        let mut st = state().lock().unwrap();
+        mark_expiries(&mut st);
+        let now = now_ms();
+        let cap = now.saturating_add(MCP_MAX_DURATION_SECS.saturating_mul(1000));
+        let (name, gid, old_expiry, new_expiry) = {
+            let grant = st
+                .grants
+                .iter_mut()
+                .find(|g| g.id == grant_id)
+                .ok_or_else(|| "MCP grant not found.".to_string())?;
+            let old_expiry = grant.expires_at_ms;
+            let base = if old_expiry > now { old_expiry } else { now };
+            let new_expiry = base.saturating_add(extra_secs.saturating_mul(1000)).min(cap);
+            if new_expiry <= old_expiry && old_expiry > now {
+                return Err("Grant is already at the 30-day maximum window.".to_string());
+            }
+            if new_expiry <= old_expiry {
+                return Err("Grant is already at the 30-day maximum window.".to_string());
+            }
+            grant.expires_at_ms = new_expiry;
+            grant.expired_logged = false;
+            (grant.name.clone(), grant.id.clone(), old_expiry, new_expiry)
+        };
+        let _ = old_expiry;
+        let additional_min = (extra_secs / 60).max(1);
+        push_audit_for_grant(
+            &mut st,
+            Some(&gid),
+            None,
+            None,
+            "grant_extended",
+            format!(
+                "Extended grant '{name}' by {additional_min} minute(s); expires at {}",
+                new_expiry / 1000
+            ),
+            true,
+        );
+    }
+    ensure_server().await?;
+    Ok(status())
+}
+
+#[tauri::command]
+pub fn mcp_suspend_grant(grant_id: String, suspended: bool) -> Result<McpStatus, String> {
     let mut st = state().lock().unwrap();
-    prune_grant(&mut st);
-    let grant_name = {
-        let Some(grant) = st.grant.as_mut() else {
-            return Err("No active MCP grant.".to_string());
+    mark_expiries(&mut st);
+    let name = {
+        let Some(grant) = st.grants.iter_mut().find(|g| g.id == grant_id) else {
+            return Err("MCP grant not found.".to_string());
         };
         grant.suspended = suspended;
         grant.name.clone()
     };
-    push_audit(
+    push_audit_for_grant(
         &mut st,
+        Some(&grant_id),
         None,
         None,
         if suspended {
-            "access_suspended"
+            "grant_suspended"
         } else {
-            "access_resumed"
+            "grant_resumed"
         },
         if suspended {
-            format!("Grant '{grant_name}' suspended; all MCP requests are blocked")
+            format!("Grant '{name}' suspended; all requests using its token are blocked")
         } else {
-            format!("Grant '{grant_name}' resumed")
+            format!("Grant '{name}' resumed")
         },
         true,
     );
@@ -374,22 +454,31 @@ pub fn mcp_status() -> McpStatus {
 #[tauri::command]
 pub fn mcp_suspend_session(session_id: String, suspended: bool) -> Result<McpStatus, String> {
     let mut st = state().lock().unwrap();
-    let Some(session) = st.sessions.iter_mut().find(|s| s.session_id == session_id) else {
-        return Err("Session not found".to_string());
+    let (grant_id, grant_name, client_label) = {
+        let Some(session) = st.sessions.iter_mut().find(|s| s.session_id == session_id) else {
+            return Err("Session not found".to_string());
+        };
+        session.suspended = suspended;
+        let label = if session.client_version.is_empty() {
+            session.client_name.clone()
+        } else {
+            format!("{} {}", session.client_name, session.client_version)
+        };
+        (session.grant_id.clone(), session.grant_name.clone(), label)
     };
-    session.suspended = suspended;
-    let client_name = Some(session.client_name.clone());
-    push_audit(
+    push_audit_entry(
         &mut st,
+        Some(grant_id),
+        Some(grant_name),
         Some(session_id),
-        client_name,
+        Some(client_label),
         if suspended {
             "session_suspended"
         } else {
             "session_resumed"
         },
         if suspended {
-            "Agent session suspended by user".into()
+            "Agent session suspended by user; new sessions for this grant are blocked until resumed".into()
         } else {
             "Agent session resumed by user".into()
         },
@@ -433,8 +522,8 @@ async fn run_server(listener: TcpListener, shared: Arc<Mutex<McpState>>, port: u
     loop {
         let active = {
             let mut st = shared.lock().unwrap();
-            prune_grant(&mut st);
-            if st.grant.is_none() {
+            mark_expiries(&mut st);
+            if st.grants.is_empty() {
                 if st.port == Some(port) {
                     st.port = None;
                     st.server_running = false;
@@ -597,36 +686,60 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         write_http(&mut stream, 403, Some(&json!({"error": "Invalid Host header"})), &[]).await;
         return;
     }
-    // Authentication + active grant check. Returns Some(suspended) only when the
-    // token matches the current active grant.
+    // Authentication: match the bearer token against every grant (constant
+    // time per comparison) and capture that grant's state.
     let auth_state = {
         let mut st = shared.lock().unwrap();
-        prune_grant(&mut st);
+        mark_expiries(&mut st);
+        let now = now_ms();
         let header = req.headers.get("authorization").map(String::as_str).unwrap_or("");
-        let token = header.strip_prefix("Bearer ").or_else(|| header.strip_prefix("bearer "));
-        match (&st.grant, token) {
-            (Some(g), Some(t)) if constant_time_eq(&g.token, t.trim()) => {
-                Some((g.name.clone(), g.suspended))
+        let token = header
+            .strip_prefix("Bearer ")
+            .or_else(|| header.strip_prefix("bearer "));
+        let mut found: Option<(String, String, bool, bool)> = None;
+        if let Some(t) = token {
+            let t = t.trim();
+            for g in &st.grants {
+                if constant_time_eq(&g.token, t) {
+                    found = Some((
+                        g.id.clone(),
+                        g.name.clone(),
+                        g.suspended,
+                        now >= g.expires_at_ms,
+                    ));
+                }
             }
-            _ => None,
         }
+        found
     };
-    let Some((grant_name, grant_suspended)) = auth_state else {
+    let Some((grant_id, grant_name, grant_suspended, grant_expired)) = auth_state else {
         write_http(
             &mut stream,
             401,
-            Some(&json!({"error": "Missing, invalid, or expired MCP token"})),
+            Some(&json!({"error": "Missing or invalid MCP token"})),
             &[("WWW-Authenticate", "Bearer")],
         )
         .await;
         return;
     };
+    if grant_expired {
+        write_http(
+            &mut stream,
+            403,
+            Some(&json!({
+                "error": format!("MCP grant '{grant_name}' has expired. Extend it in Ingall to resume access.")
+            })),
+            &[],
+        )
+        .await;
+        return;
+    }
     if grant_suspended {
         {
             let mut st = shared.lock().unwrap();
-            push_audit_entry(
+            push_audit_for_grant(
                 &mut st,
-                Some(grant_name),
+                Some(&grant_id),
                 None,
                 None,
                 "request_rejected",
@@ -637,7 +750,7 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         write_http(
             &mut stream,
             403,
-            Some(&json!({"error": "MCP access is suspended by user"})),
+            Some(&json!({"error": format!("MCP grant '{grant_name}' is suspended by user")})),
             &[],
         )
         .await;
@@ -705,18 +818,21 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         // user resumes it or revokes/replaces the token.
         let suspended_exists = {
             let st = shared.lock().unwrap();
-            st.sessions.iter().any(|s| s.suspended)
+            st.sessions
+                .iter()
+                .any(|s| s.grant_id == grant_id && s.suspended)
         };
         if suspended_exists {
             let id_val = id.clone().unwrap_or(Value::Null);
             {
                 let mut st = shared.lock().unwrap();
-                push_audit(
+                push_audit_for_grant(
                     &mut st,
+                    Some(&grant_id),
                     None,
                     Some(client_name.clone()),
                     "initialize",
-                    "Rejected: another agent session is suspended".into(),
+                    "Rejected: a session for this grant is suspended".into(),
                     false,
                 );
             }
@@ -726,7 +842,7 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
                 Some(&json_rpc_error(
                     id_val,
                     -32001,
-                    "An agent session is suspended. Resume it or revoke the token before starting a new session.",
+                    "An agent session for this grant is suspended. Resume it or remove the grant before starting a new session.",
                 )),
                 &[],
             )
@@ -737,16 +853,12 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         let now = now_ms();
         {
             let mut st = shared.lock().unwrap();
-            let grant_name = st
-                .grant
-                .as_ref()
-                .map(|g| g.name.clone())
-                .unwrap_or_else(|| "unnamed".to_string());
             if st.sessions.len() >= MCP_MAX_SESSIONS {
                 st.sessions.remove(0);
             }
             st.sessions.push(McpSessionView {
                 session_id: session_id.clone(),
+                grant_id: grant_id.clone(),
                 grant_name: grant_name.clone(),
                 client_name: client_name.clone(),
                 client_version: client_version.clone(),
@@ -761,8 +873,9 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
             } else {
                 format!("{client_name} {client_version}")
             };
-            push_audit(
+            push_audit_for_grant(
                 &mut st,
+                Some(&grant_id),
                 Some(session_id.clone()),
                 Some(client_label),
                 "initialize",
@@ -815,7 +928,7 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         let st = shared.lock().unwrap();
         st.sessions
             .iter()
-            .find(|s| s.session_id == session_id)
+            .find(|s| s.session_id == session_id && s.grant_id == grant_id)
             .map(|s| {
                 let label = if s.client_version.is_empty() {
                     s.client_name.clone()
@@ -838,8 +951,9 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
     if suspended {
         {
             let mut st = shared.lock().unwrap();
-            push_audit(
+            push_audit_for_grant(
                 &mut st,
+                Some(&grant_id),
                 Some(session_id.clone()),
                 Some(client_name.clone()),
                 &method,
@@ -895,8 +1009,9 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
                     s.call_count = s.call_count.saturating_add(1);
                     s.last_tool = Some(action.clone());
                 }
-                push_audit(
+                push_audit_for_grant(
                     &mut st,
+                    Some(&grant_id),
                     Some(session_id.clone()),
                     Some(client_name.clone()),
                     &action,
@@ -915,8 +1030,9 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         }
         _ => {
             let mut st = shared.lock().unwrap();
-            push_audit(
+            push_audit_for_grant(
                 &mut st,
+                Some(&grant_id),
                 Some(session_id.clone()),
                 Some(client_name.clone()),
                 &method,
@@ -1470,6 +1586,27 @@ mod tests {
         assert!(matches!(parse_action("block"), Ok(RuleAction::Block)));
         assert!(matches!(parse_direction("both"), Ok(Direction::Both)));
         assert!(matches!(parse_protocol("udp"), Ok(Protocol::Udp)));
+    }
+
+    #[test]
+    fn expired_grant_keeps_token_and_is_marked_inactive() {
+        let mut st = McpState::default();
+        st.grants.push(McpGrant {
+            id: "grant-test".into(),
+            name: "OpenCode".into(),
+            token: "tok_still_kept".into(),
+            created_at_ms: 1,
+            expires_at_ms: 2,
+            suspended: false,
+            expired_logged: false,
+        });
+        let status = build_status_locked(&mut st);
+        assert_eq!(status.grants.len(), 1);
+        assert!(status.grants[0].expired);
+        assert!(!status.grants[0].active);
+        assert_eq!(status.grants[0].token, "tok_still_kept");
+        assert_eq!(status.grants[0].name, "OpenCode");
+        assert!(status.audit.iter().any(|a| a.tool == "grant_expired"));
     }
 
     #[test]

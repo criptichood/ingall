@@ -122,7 +122,17 @@ export function LogsView({
   };
 
   const copyDisabled = source === "daemon" ? filteredLines.length === 0 : filteredAudit.length === 0;
-  const activeGrant = mcp?.active ? mcp.grantName || "Unnamed grant" : null;
+  const grants = mcp?.grants ?? [];
+  const activeGrants = grants.filter((g) => g.active);
+  const expiredGrants = grants.filter((g) => g.expired);
+  const suspendedGrants = grants.filter((g) => !g.expired && g.suspended);
+  const mcpState = grants.length === 0 ? "Off" : activeGrants.length > 0 ? "Active" : expiredGrants.length > 0 ? "Expired" : "Suspended";
+  const mcpDot = grants.length === 0 ? "status-warn" : activeGrants.length > 0 ? "status-ok" : expiredGrants.length > 0 ? "status-danger" : "status-warn";
+  const grantSummary = grants.length
+    ? grants
+        .map((g) => `${g.name}${g.expired ? " (expired)" : g.suspended ? " (suspended)" : ""}`)
+        .join(", ")
+    : "No MCP grants";
 
   return (
     <section className="view is-active" data-view="logs" aria-label="Logs">
@@ -166,17 +176,16 @@ export function LogsView({
           <div className="logs-stat">
             <span className="logs-stat-label">MCP access</span>
             <span className="logs-stat-value">
-              <span
-                className={`status-dot ${
-                  !mcp?.active ? "status-warn" : mcp.suspended ? "status-warn" : "status-ok"
-                }`}
-              />
-              {!mcp?.active ? "Off" : mcp.suspended ? "Suspended" : "Active"}
+              <span className={`status-dot ${mcpDot}`} />
+              {mcpState}
+              {grants.length > 0 ? (
+                <span className="muted" style={{ fontSize: 11, fontWeight: 500 }}>
+                  {activeGrants.length}/{grants.length} active
+                </span>
+              ) : null}
             </span>
-            <span className="logs-stat-sub">
-              {activeGrant
-                ? `${activeGrant} · ${mcp?.sessions.length ?? 0} session${(mcp?.sessions.length ?? 0) === 1 ? "" : "s"}`
-                : "No MCP grant enabled"}
+            <span className="logs-stat-sub" title={grantSummary}>
+              {grantSummary} · {suspendedGrants.length} suspended
             </span>
           </div>
           <div className="logs-stat">

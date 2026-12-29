@@ -1146,11 +1146,12 @@ fn main() {
             read_protection_log,
             reveal_path,
             set_system_timezone,
-            mcp::mcp_enable,
-            mcp::mcp_disable,
+            mcp::mcp_create_grant,
+            mcp::mcp_remove_grant,
+            mcp::mcp_extend_grant,
+            mcp::mcp_suspend_grant,
             mcp::mcp_status,
-            mcp::mcp_suspend_session,
-            mcp::mcp_suspend_access
+            mcp::mcp_suspend_session
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ingall desktop shell");
