@@ -8,6 +8,8 @@ export type NavView =
   | "rules"
   | "alerts"
   | "docs"
+  | "logs"
+  | "mcp"
   | "settings";
 
 export type ToastTone = "ok" | "danger" | "warn" | "info";
@@ -23,6 +25,8 @@ export const VIEW_TITLES: Record<NavView, string> = {
   rules: "Rules",
   alerts: "Blocked alerts",
   docs: "Documentation",
+  logs: "Logs",
+  mcp: "MCP access",
   settings: "Settings",
 };
 
@@ -36,5 +40,7 @@ export const NAV_ORDER: NavView[] = [
   "map",
   "ports",
   "docs",
+  "logs",
+  "mcp",
   "settings",
 ];

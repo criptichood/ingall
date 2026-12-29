@@ -6,17 +6,26 @@ import {
   NativeFirewallStatus,
   RuleAction,
 } from "../api";
-import { Icon, Modal, downloadTextFile, formatUptime } from "../ui";
+import { Icon, Modal, formatUptime } from "../ui";
 import { ToastTone } from "../types";
-import { McpAccessCard } from "../components/McpAccess";
 
 const NATIVE_MODE_COPY: Record<DaemonSettings["native_firewall_mode"], string> = {
-  observe: "Read-only inventory of native firewall rules. Ingall never changes them.",
+  observe: "Read-only inventory. Ingall never changes native firewall rules.",
   coexist:
-    "Ingall owns only its tagged rules and journals them. Native, VPN, and Docker rules are left untouched. Recommended.",
+    "Ingall manages only its own tagged rules. Native, VPN, and Docker rules stay untouched. Recommended.",
   manage:
-    "Ingall becomes the single policy owner for the firewall. Existing rules are snapshotted and can be rolled back. Use with care.",
+    "Ingall becomes the single policy owner. Existing rules are snapshotted and can be rolled back.",
 };
+
+const NATIVE_MODES: Array<{
+  id: DaemonSettings["native_firewall_mode"];
+  label: string;
+  hint: string;
+}> = [
+  { id: "observe", label: "Observe", hint: "Read only" },
+  { id: "coexist", label: "Coexist", hint: "Tagged rules only" },
+  { id: "manage", label: "Manage", hint: "Single owner" },
+];
 
 export function SettingsView({
   status,
@@ -32,6 +41,7 @@ export function SettingsView({
   onRefresh,
   onNotify,
   onInstallProtection,
+  onOpenLogs,
 }: {
   status: DaemonStatus | null;
   settings: DaemonSettings | null;
@@ -47,12 +57,13 @@ export function SettingsView({
   onNotify: (message: string, tone?: ToastTone) => void;
   /** macOS: open the bundled Installer package to (re)install the root daemon. */
   onInstallProtection?: () => Promise<void>;
+  onOpenLogs?: () => void;
 }) {
   const [base, setBase] = useState<DaemonSettings | null>(settings);
   const [draft, setDraft] = useState<DaemonSettings | null>(settings);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [showLogs, setShowLogs] = useState(false);
 
   useEffect(() => {
     if (!settings) return;
@@ -83,7 +94,8 @@ export function SettingsView({
   }
 
   const dirty = base !== null && JSON.stringify(draft) !== JSON.stringify(base);
-  const update = (patch: Partial<DaemonSettings>) => setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+  const update = (patch: Partial<DaemonSettings>) =>
+    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
 
   const save = async () => {
     if (!dirty || busy) return;
@@ -101,8 +113,17 @@ export function SettingsView({
 
   const discard = () => setDraft(base ? { ...base } : null);
 
-  const caps = status?.capabilities;
+  const refresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
+  const caps = status?.capabilities;
   const capRow = (label: string, ok: boolean, yesText = "Supported", noText = "Unavailable") => (
     <div className="capability-row">
       <span>{label}</span>
@@ -117,22 +138,14 @@ export function SettingsView({
     new Set([7, 30, 90, 365, Number(draft.retention_days) || 30]),
   ).sort((a, b) => a - b);
 
-  const exportDiagnostics = () => {
-    const lines = [
-      `Ingall diagnostics`,
-      `daemon_version=${diagnostics?.daemon_version ?? status?.version ?? "unknown"}`,
-      `api_version=${diagnostics?.api_version ?? status?.api_version ?? "unknown"}`,
-      `uptime_secs=${diagnostics?.uptime_secs ?? status?.uptime_secs ?? 0}`,
-      `journal_entries=${diagnostics?.db_journal_entries ?? 0}`,
-      `active_flows=${diagnostics?.active_flows ?? 0}`,
-      `pending_prompts=${diagnostics?.pending_prompts ?? 0}`,
-      ``,
-      `recent_logs:`,
-      ...(diagnostics?.recent_logs ?? []),
-    ];
-    downloadTextFile("ingall-diagnostics.txt", lines.join("\n"), "text/plain;charset=utf-8");
-    onNotify("Diagnostics exported to your downloads folder (redacted)", "ok");
-  };
+  const nativeChip = (label: string, state: "on" | "off" | "unknown", onText: string, offText: string) => (
+    <span className={`native-chip is-${state}`}>
+      <Icon name={state === "on" ? "check" : state === "unknown" ? "info" : "x"} className="icon-sm" />
+      <span>
+        {label}: <strong>{state === "unknown" ? "Unknown" : state === "on" ? onText : offText}</strong>
+      </span>
+    </span>
+  );
 
   return (
     <section className="view is-active" data-view="settings" aria-label="Settings">
@@ -140,13 +153,13 @@ export function SettingsView({
         <div className="page-head page-head-compact">
           <div>
             <p className="page-sub" style={{ marginTop: 0 }}>
-              Global behavior, appearance, native firewall coexistence, and data retention.
+              Core defaults, protection behavior, native firewall coexistence, and local data controls.
             </p>
           </div>
           <div className="page-actions">
-            <button className="btn btn-ghost" onClick={() => void onRefresh()}>
-              <Icon name="refresh" className="icon-sm" />
-              <span>Refresh</span>
+            <button className="btn btn-ghost" disabled={refreshing} onClick={() => void refresh()}>
+              <Icon name="refresh" className={`icon-sm ${refreshing ? "spin" : ""}`} />
+              <span>{refreshing ? "Refreshing…" : "Refresh"}</span>
             </button>
           </div>
         </div>
@@ -168,7 +181,7 @@ export function SettingsView({
                 <div>
                   <div className="setting-label">Default action for unmatched traffic</div>
                   <div className="setting-desc">
-                    Used when no rule matches a connection. “Ask” times out to block.
+                    Used when no rule matches a connection. An unanswered Ask becomes Block.
                   </div>
                 </div>
                 <div className="setting-control">
@@ -186,7 +199,7 @@ export function SettingsView({
               </div>
               <div className="setting-row">
                 <div>
-                  <div className="setting-label">Mode</div>
+                  <div className="setting-label">Current mode</div>
                   <div className="setting-desc">
                     Panic mode is controlled from the header and always requires confirmation.
                   </div>
@@ -215,9 +228,7 @@ export function SettingsView({
               <div className="setting-row">
                 <div>
                   <div className="setting-label">Theme</div>
-                  <div className="setting-desc">
-                    Dark is designed for dim rooms and long sessions. Light follows the system appearance.
-                  </div>
+                  <div className="setting-desc">Choose the dark console or the light interface.</div>
                 </div>
                 <div className="setting-control">
                   <div className="seg" role="radiogroup" aria-label="Theme">
@@ -266,18 +277,18 @@ export function SettingsView({
               </span>
               <div>
                 <div className="settings-card-title">Enforcement</div>
-                <div className="settings-card-sub">Panic mode and backend capabilities</div>
+                <div className="settings-card-sub">Privileged helper, panic exceptions, and backend capability details</div>
               </div>
             </div>
             <div className="settings-card-body">
               {status?.capabilities.os === "macos" && onInstallProtection && (
                 <div className="setting-row">
                   <div>
-                    <div className="setting-label">Background protection (root daemon)</div>
+                    <div className="setting-label">Background protection</div>
                     <div className="setting-desc">
                       {status.capabilities.live_packet_enforcement
-                        ? `Active: ${status.capabilities.backend_name}. Re-run the bundled Installer package to update or repair the privileged daemon (asks for your administrator password).`
-                        : `Not enforcing (${status.capabilities.backend_name}). Install or repair the privileged daemon through the macOS Installer.`}
+                        ? "Root daemon is active. Re-run the bundled Installer package to update or repair it."
+                        : "Not enforcing yet. Install or repair the privileged daemon through the macOS Installer."}
                     </div>
                   </div>
                   <div className="setting-control">
@@ -287,7 +298,7 @@ export function SettingsView({
                       onClick={() => void onInstallProtection()}
                     >
                       <Icon name="shield" className="icon-sm" />
-                      <span>Update / repair protection…</span>
+                      <span>Update / repair…</span>
                     </button>
                   </div>
                 </div>
@@ -295,7 +306,7 @@ export function SettingsView({
               <div className="setting-row">
                 <div>
                   <div className="setting-label">Panic mode keeps loopback IPC</div>
-                  <div className="setting-desc">Allow 127.0.0.1 and ::1 so local tools keep working during a panic.</div>
+                  <div className="setting-desc">Allow 127.0.0.1 and ::1 so local tools keep working during panic.</div>
                 </div>
                 <div className="setting-control">
                   <label className="switch switch-accent">
@@ -326,15 +337,21 @@ export function SettingsView({
                   </label>
                 </div>
               </div>
-              <div className="setting-row is-stacked">
-                <div>
-                  <div className="setting-label">This backend can do</div>
-                  <div className="setting-desc">
-                    Reported by <code>ingalld</code> at startup
-                    {status ? ` (${status.capabilities.backend_name} on ${status.capabilities.os})` : ""}: read-only.
-                  </div>
-                </div>
-                <div className="capability-list">
+
+              <details className="settings-disclosure">
+                <summary>
+                  <span className="disclosure-title">
+                    <Icon name="sliders" className="icon-sm" />
+                    <span>Capabilities</span>
+                  </span>
+                  <span className="disclosure-meta mono">
+                    {caps
+                      ? `${caps.backend_name} · ${caps.live_packet_enforcement ? "enforcing" : "observe only"}`
+                      : "Unavailable"}
+                  </span>
+                  <Icon name="chevron-down" className="icon-sm disclosure-chevron" />
+                </summary>
+                <div className="capability-list capability-grid">
                   {capRow(
                     "TCP / UDP · IPv4 / IPv6",
                     Boolean(caps && caps.tcp_v4 && caps.tcp_v6 && caps.udp_v4 && caps.udp_v6),
@@ -351,11 +368,76 @@ export function SettingsView({
                   {capRow("Listening-port observe", Boolean(caps?.listening_ports_observe))}
                   {capRow(
                     "Live kernel packet enforcement",
-                    Boolean(status?.capabilities.live_packet_enforcement),
+                    Boolean(caps?.live_packet_enforcement),
                     "Active",
-                    "Observe & bridge mode",
+                    "Observe only",
                   )}
                 </div>
+              </details>
+            </div>
+          </section>
+
+          {/* ---- Native firewall ---- */}
+          <section className="settings-card">
+            <div className="settings-card-head">
+              <span className="settings-card-icon">
+                <Icon name="globe" />
+              </span>
+              <div>
+                <div className="settings-card-title">Native firewall</div>
+                <div className="settings-card-sub">How Ingall coexists with the OS firewall and PF</div>
+              </div>
+            </div>
+            <div className="settings-card-body">
+              <div className="setting-row is-stacked">
+                <div>
+                  <div className="setting-label">Integration mode</div>
+                  <div className="setting-desc">Select how Ingall shares control with existing firewall rules.</div>
+                </div>
+                <div className="mode-tabs" role="radiogroup" aria-label="Native firewall mode">
+                  {NATIVE_MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={draft.native_firewall_mode === m.id}
+                      className={`mode-tab ${draft.native_firewall_mode === m.id ? "is-active" : ""}`}
+                      onClick={() => update({ native_firewall_mode: m.id })}
+                    >
+                      <span className="mode-tab-label">{m.label}</span>
+                      <span className="mode-tab-hint">{m.hint}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="mode-copy">{NATIVE_MODE_COPY[draft.native_firewall_mode]}</div>
+              </div>
+
+              <div className="setting-row is-stacked">
+                <div>
+                  <div className="setting-label">Observed system state</div>
+                  <div className="setting-desc">
+                    Read-only status reported by ingalld. Existing native rules are left untouched.
+                  </div>
+                </div>
+                {nativeFw ? (
+                  <div className="native-chips">
+                    {nativeChip(
+                      "Application Firewall",
+                      nativeFw.alf_enabled === null ? "unknown" : nativeFw.alf_enabled ? "on" : "off",
+                      "On",
+                      "Off",
+                    )}
+                    {nativeChip("PF", nativeFw.pf_accessible ? "on" : "off", "Accessible", "Not accessible")}
+                    {nativeChip(
+                      "Network Extension",
+                      nativeFw.extension_activated ? "on" : "off",
+                      "Activated",
+                      "Not activated",
+                    )}
+                  </div>
+                ) : (
+                  <div className="inspector-note">System firewall status is unavailable while ingalld is offline.</div>
+                )}
               </div>
             </div>
           </section>
@@ -413,117 +495,6 @@ export function SettingsView({
             </div>
           </section>
 
-          {/* ---- Native firewall ---- */}
-          <section className="settings-card">
-            <div className="settings-card-head">
-              <span className="settings-card-icon">
-                <Icon name="globe" />
-              </span>
-              <div>
-                <div className="settings-card-title">Native firewall</div>
-                <div className="settings-card-sub">Coexistence with the OS firewall and PF</div>
-              </div>
-            </div>
-            <div className="settings-card-body">
-              <div className="setting-row is-stacked">
-                <div>
-                  <div className="setting-label">Integration mode</div>
-                  <div className="setting-desc">{NATIVE_MODE_COPY[draft.native_firewall_mode]}</div>
-                </div>
-                <div className="seg" role="radiogroup" aria-label="Native firewall mode">
-                  {(["observe", "coexist", "manage"] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className={`seg-btn ${draft.native_firewall_mode === m ? "is-active" : ""}`}
-                      onClick={() => update({ native_firewall_mode: m })}
-                    >
-                      {m.charAt(0).toUpperCase() + m.slice(1)}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="setting-row is-stacked">
-                <div>
-                  <div className="setting-label">Observed native state</div>
-                  <div className="setting-desc">
-                    Read-only inventory. Ingall never edits rules it does not own.
-                  </div>
-                </div>
-                {nativeFw ? (
-                  <>
-                    <div className="capability-list">
-                      <div className="capability-row">
-                        <span>Application Firewall (ALF)</span>
-                        <span className={nativeFw.alf_enabled === false ? "is-no" : "is-yes"}>
-                          <Icon name={nativeFw.alf_enabled === false ? "x" : "check"} className="icon-sm" />
-                          {nativeFw.alf_enabled === null
-                            ? "Unknown"
-                            : nativeFw.alf_enabled
-                              ? "On"
-                              : "Off"}
-                        </span>
-                      </div>
-                      <div className="capability-row">
-                        <span>PF firewall</span>
-                        <span className={nativeFw.pf_accessible ? "is-yes" : "is-no"}>
-                          <Icon name={nativeFw.pf_accessible ? "check" : "x"} className="icon-sm" />
-                          {nativeFw.pf_accessible ? "Accessible" : "Not accessible"}
-                        </span>
-                      </div>
-                      <div className="capability-row">
-                        <span>Network Extension</span>
-                        <span className={nativeFw.extension_activated ? "is-yes" : "is-no"}>
-                          <Icon name={nativeFw.extension_activated ? "check" : "x"} className="icon-sm" />
-                          {nativeFw.extension_activated ? "Activated" : "Not activated"}
-                        </span>
-                      </div>
-                    </div>
-                    {nativeFw.notes.length > 0 && (
-                      <div className="inspector-note">{nativeFw.notes.join(" · ")}</div>
-                    )}
-                  </>
-                ) : (
-                  <div className="inspector-note">Native firewall inventory is unavailable while ingalld is offline.</div>
-                )}
-              </div>
-
-              <div className="setting-row is-stacked">
-                <div>
-                  <div className="setting-label">Native rules</div>
-                  <div className="setting-desc">
-                    {nativeFw
-                      ? `${nativeFw.rules.length} rules observed · ${nativeFw.rules.filter((r) => r.ingall_owned).length} owned by Ingall`
-                      : "Waiting for ingalld…"}
-                  </div>
-                </div>
-                <div className="native-rule-list">
-                  {(nativeFw?.rules ?? []).map((r, i) => (
-                    <div className="native-rule" key={i}>
-                      <div style={{ minWidth: 0 }}>
-                        <div className="cell-title" title={r.target}>
-                          {r.target}
-                        </div>
-                        <div className="cell-sub" title={`${r.source} · ${r.owner}`}>
-                          {r.source} · {r.owner} · {r.action}
-                        </div>
-                      </div>
-                      {r.ingall_owned ? (
-                        <span className="badge badge-accent">Ingall-owned</span>
-                      ) : (
-                        <span className="badge badge-muted">Native</span>
-                      )}
-                    </div>
-                  ))}
-                  {nativeFw && nativeFw.rules.length === 0 && (
-                    <div className="inspector-note">No native rules were reported.</div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </section>
-
           {/* ---- Data & retention ---- */}
           <section className="settings-card">
             <div className="settings-card-head">
@@ -539,9 +510,7 @@ export function SettingsView({
               <div className="setting-row">
                 <div>
                   <div className="setting-label">Keep history for</div>
-                  <div className="setting-desc">
-                    Blocked events and usage rollups older than this are deleted.
-                  </div>
+                  <div className="setting-desc">Blocked events and usage rollups older than this are deleted.</div>
                 </div>
                 <div className="setting-control">
                   <select
@@ -561,9 +530,7 @@ export function SettingsView({
               <div className="setting-row">
                 <div>
                   <div className="setting-label">Blocked alert history</div>
-                  <div className="setting-desc">
-                    Clear every recorded blocked event. Rules and app permissions are kept.
-                  </div>
+                  <div className="setting-desc">Clear every recorded blocked event. Rules and app permissions are kept.</div>
                 </div>
                 <div className="setting-control">
                   <button className="btn btn-sm btn-danger-soft" onClick={() => setConfirmClear(true)}>
@@ -583,65 +550,60 @@ export function SettingsView({
             </div>
           </section>
 
-          {/* ---- Diagnostics ---- */}
-          <section className="settings-card">
+          {/* ---- About / diagnostics ---- */}
+          <section className="settings-card settings-card-wide">
             <div className="settings-card-head">
               <span className="settings-card-icon">
                 <Icon name="terminal" />
               </span>
               <div>
                 <div className="settings-card-title">Diagnostics &amp; about</div>
-                <div className="settings-card-sub">Version, daemon health, and redacted logs</div>
+                <div className="settings-card-sub">Version, daemon health, and log access</div>
               </div>
             </div>
             <div className="settings-card-body">
-              <div className="setting-row">
-                <div>
-                  <div className="setting-label">
-                    Ingall {status?.version ?? "n/a"} · API {status?.api_version ?? "n/a"}
-                  </div>
-                  <div className="setting-desc">
-                    {status
-                      ? `Backend ${status.capabilities.backend_name} (${status.capabilities.os}) · uptime ${formatUptime(
-                          status.uptime_secs,
-                        )} · ${diagnostics?.active_flows ?? "n/a"} active flows`
-                      : "ingalld is not reachable."}
-                  </div>
+              <div className="about-grid">
+                <div className="about-item">
+                  <span className="about-label">Ingall</span>
+                  <span className="about-value mono">{status?.version ?? "n/a"}</span>
+                  <span className="about-sub mono">API {status?.api_version ?? "n/a"}</span>
                 </div>
-                <div className="setting-control">
+                <div className="about-item">
+                  <span className="about-label">Backend</span>
+                  <span className="about-value mono">{caps?.backend_name ?? "n/a"}</span>
+                  <span className="about-sub">
+                    {status ? status.capabilities.os : "unknown OS"}
+                    {caps ? (caps.live_packet_enforcement ? " · enforcing" : " · observe only") : ""}
+                  </span>
+                </div>
+                <div className="about-item">
+                  <span className="about-label">Daemon uptime</span>
+                  <span className="about-value mono">
+                    {formatUptime(status?.uptime_secs ?? diagnostics?.uptime_secs ?? 0)}
+                  </span>
+                  <span className="about-sub">
+                    {diagnostics?.active_flows ?? 0} active flows · {diagnostics?.pending_prompts ?? 0} pending prompts
+                  </span>
+                </div>
+                <div className="about-item">
+                  <span className="about-label">Local journal</span>
+                  <span className="about-value mono">{diagnostics?.db_journal_entries ?? "n/a"}</span>
+                  <span className="about-sub">{draft.retention_days}-day history retention</span>
+                </div>
+                <div className="about-actions">
                   <span className={`badge ${status ? "badge-ok" : "badge-danger"} badge-dot`}>
                     {status ? "Daemon online" : "Daemon offline"}
                   </span>
-                </div>
-              </div>
-              <div className="setting-row is-stacked">
-                <div>
-                  <div className="setting-label">Recent daemon log</div>
-                  <div className="setting-desc">Redacted: no payloads or secrets are logged.</div>
-                </div>
-                <div className="settings-log">
-                  {(diagnostics?.recent_logs ?? []).slice(0, 5).join("\n") ||
-                    "No diagnostic events recorded yet."}
-                </div>
-                <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                  <button
-                    className="btn btn-sm btn-secondary"
-                    disabled={!diagnostics?.recent_logs?.length}
-                    onClick={() => setShowLogs(true)}
-                  >
-                    <Icon name="terminal" className="icon-sm" />
-                    <span>View full log</span>
-                  </button>
-                  <button className="btn btn-sm btn-ghost" onClick={exportDiagnostics}>
-                    <Icon name="download" className="icon-sm" />
-                    <span>Export diagnostics</span>
-                  </button>
+                  {onOpenLogs && (
+                    <button className="btn btn-sm btn-secondary" onClick={onOpenLogs}>
+                      <Icon name="terminal" className="icon-sm" />
+                      <span>Open logs</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
           </section>
-
-          <McpAccessCard onNotify={onNotify} />
         </div>
 
         <div className="settings-footer" hidden={!dirty}>
@@ -685,32 +647,6 @@ export function SettingsView({
             </>
           }
         />
-      )}
-
-      {showLogs && (
-        <Modal
-          title="Diagnostic logs"
-          sub="Redacted daemon output · ingested from ingalld get_diagnostics"
-          icon="terminal"
-          tone="accent"
-          wide
-          onClose={() => setShowLogs(false)}
-          footer={
-            <>
-              <button className="btn btn-secondary" onClick={() => setShowLogs(false)}>
-                Close
-              </button>
-              <button className="btn btn-primary" onClick={exportDiagnostics}>
-                <Icon name="download" className="icon-sm" />
-                <span>Export diagnostics</span>
-              </button>
-            </>
-          }
-        >
-          <div className="settings-log" style={{ maxHeight: 280 }}>
-            {(diagnostics?.recent_logs ?? []).join("\n") || "No diagnostic events recorded yet."}
-          </div>
-        </Modal>
       )}
     </section>
   );

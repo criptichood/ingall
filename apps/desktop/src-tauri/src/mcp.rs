@@ -747,93 +747,44 @@ fn tool_definitions() -> Value {
     };
     json!([
         {
-            "name": "ingall_get_status",
-            "description": "Return daemon status, capabilities, panic state, rule/app counts and blocked-event count.",
-            "inputSchema": obj(json!({}), vec![])
-        },
-        {
-            "name": "ingall_list_apps",
-            "description": "List known applications with app_id, display_name, bundle_id, signer, canonical_path, isolated state and signature mismatch flag. Use app_id when creating app-scoped rules or changing isolation.",
-            "inputSchema": obj(json!({}), vec![])
-        },
-        {
-            "name": "ingall_list_rules",
-            "description": "List firewall rules with IDs, scope, action, direction, priority, enabled state and match criteria.",
-            "inputSchema": obj(json!({}), vec![])
-        },
-        {
-            "name": "ingall_create_rule",
-            "description": "Create a firewall rule. scope is one of app, bundle, domain, ip, cidr, country, port, listening_port, global. target is the app_id, bundle_id, domain, IP, CIDR, two-letter country code, or port number (ignored for global). action is allow, block or ask. direction is outbound (default), inbound or both. priority defaults to 50. protocol is any (default), tcp or udp. For listening_port, localhost_only defaults to true.",
+            "name": "ingall_status",
+            "description": "Read daemon status, panic state, backend capabilities, rule/app counts and blocked-event count. Set include_diagnostics=true to include recent logs, active-flow/prompt counters and DB journal size.",
             "inputSchema": obj(json!({
-                "name": {"type": "string", "description": "Human-readable rule name"},
+                "include_diagnostics": {"type": "boolean", "description": "Include recent diagnostics and logs"}
+            }), vec![])
+        },
+        {
+            "name": "ingall_rules",
+            "description": "Manage firewall rules with one tool. operation=list (default) returns all rules; operation=create creates a rule (requires name, scope, action, target); operation=toggle enables/disables a rule (requires rule_id, enabled); operation=delete removes a rule (requires rule_id). scope is app, bundle, domain, ip, cidr, country, port, listening_port or global. target is the app_id, bundle_id, domain, IP, CIDR, two-letter country code or port number (ignored for global). action is the rule action: allow, block or ask. direction defaults to outbound; priority defaults to 50; protocol defaults to any. For listening_port, localhost_only defaults to true.",
+            "inputSchema": obj(json!({
+                "operation": {"type": "string", "enum": ["list", "create", "toggle", "delete"], "description": "Operation to perform; defaults to list"},
+                "rule_id": {"type": "string", "description": "Rule ID for toggle or delete"},
+                "enabled": {"type": "boolean", "description": "Desired state for toggle"},
+                "name": {"type": "string", "description": "Rule name for create"},
                 "scope": {"type": "string", "enum": ["app", "bundle", "domain", "ip", "cidr", "country", "port", "listening_port", "global"]},
-                "action": {"type": "string", "enum": ["allow", "block", "ask"]},
-                "target": {"type": "string", "description": "Match target appropriate for the scope"},
+                "action": {"type": "string", "enum": ["allow", "block", "ask"], "description": "Rule action for create"},
+                "target": {"type": "string", "description": "Match target for create"},
                 "direction": {"type": "string", "enum": ["outbound", "inbound", "both"]},
                 "priority": {"type": "integer", "minimum": 1, "maximum": 99},
                 "protocol": {"type": "string", "enum": ["any", "tcp", "udp"]},
                 "localhost_only": {"type": "boolean"}
-            }), vec!["name", "scope", "action", "target"])
-        },
-        {
-            "name": "ingall_toggle_rule",
-            "description": "Enable or disable an existing rule by rule_id.",
-            "inputSchema": obj(json!({
-                "rule_id": {"type": "string"},
-                "enabled": {"type": "boolean"}
-            }), vec!["rule_id", "enabled"])
-        },
-        {
-            "name": "ingall_delete_rule",
-            "description": "Delete an existing rule by rule_id.",
-            "inputSchema": obj(json!({
-                "rule_id": {"type": "string"}
-            }), vec!["rule_id"])
-        },
-        {
-            "name": "ingall_set_app_isolation",
-            "description": "Isolate or restore an application by app_id.",
-            "inputSchema": obj(json!({
-                "app_id": {"type": "string"},
-                "isolated": {"type": "boolean"}
-            }), vec!["app_id", "isolated"])
-        },
-        {
-            "name": "ingall_list_active_flows",
-            "description": "List active network flows with process/app identity, direction, protocol, destination host/IP/port, country and byte counters.",
-            "inputSchema": obj(json!({}), vec![])
-        },
-        {
-            "name": "ingall_list_alerts",
-            "description": "List recent blocked connection events with rule id, app, destination and timestamp.",
-            "inputSchema": obj(json!({
-                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum alerts to return; defaults to 50"}
             }), vec![])
         },
         {
-            "name": "ingall_list_ports",
-            "description": "List listening TCP ports with bind address, process name, PID and exposed classification.",
-            "inputSchema": obj(json!({}), vec![])
+            "name": "ingall_apps",
+            "description": "Inspect or isolate applications. operation=list (default) returns known apps with app_id, display_name, bundle_id, signer, canonical_path, isolation state and signature mismatch flag. operation=isolate blocks the app by app_id; operation=restore removes isolation.",
+            "inputSchema": obj(json!({
+                "operation": {"type": "string", "enum": ["list", "isolate", "restore"], "description": "Operation to perform; defaults to list"},
+                "app_id": {"type": "string", "description": "App ID for isolate or restore"}
+            }), vec![])
         },
         {
-            "name": "ingall_run_threat_sweep",
-            "description": "Run the daemon's deterministic threat sweep and return its findings (exposed ports, signature mismatches, blocked bursts, bypass guard).",
-            "inputSchema": obj(json!({}), vec![])
-        },
-        {
-            "name": "ingall_get_diagnostics",
-            "description": "Return daemon diagnostics including recent logs and counters.",
-            "inputSchema": obj(json!({}), vec![])
-        },
-        {
-            "name": "ingall_connection_integrity",
-            "description": "Refresh and return the current egress IP/location plus local network posture: ASN, organization, ISP, region, system timezone, IPv4/IPv6 default-route interfaces, connected VPN services, system proxy settings and DNS resolvers. Use this to advise on VPN/proxy detection, timezone mismatch, DNS or IPv6 leaks, and whether the egress path looks direct, proxied, VPN or hosting.",
-            "inputSchema": obj(json!({}), vec![])
-        },
-        {
-            "name": "ingall_scan_network",
-            "description": "Run a combined read-only network scan: daemon status, active flows, listening ports, threat sweep findings and fresh connection integrity posture. Useful before advising on suspicious activity or leaks.",
-            "inputSchema": obj(json!({}), vec![])
+            "name": "ingall_network",
+            "description": "Inspect network activity and posture in one tool. view=flows returns active flows; view=ports returns listening ports; view=alerts returns blocked events; view=sweep runs the deterministic threat sweep; view=posture refreshes egress IP/location plus local route, VPN service, proxy, DNS and IPv4/IPv6 posture; view=scan (default) combines status, active flows, listening ports, recent alerts, threat findings and fresh connection posture. Use posture or scan to advise on VPN/proxy detection, IP leaks, timezone mismatch, DNS leaks or IPv6 bypass.",
+            "inputSchema": obj(json!({
+                "view": {"type": "string", "enum": ["flows", "ports", "alerts", "sweep", "posture", "scan"], "description": "Data view to return; defaults to scan"},
+                "alerts_limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum alerts for alerts/scan; defaults to 50 for alerts and 20 for scan"}
+            }), vec![])
         }
     ])
 }
@@ -933,150 +884,198 @@ fn parse_protocol(raw: &str) -> Result<Protocol, String> {
     }
 }
 
+fn arg_operation(args: &Value, default: &str) -> String {
+    arg_str(args, "operation")
+        .or_else(|| arg_str(args, "action").filter(|a| matches!(a.to_ascii_lowercase().as_str(), "list" | "create" | "toggle" | "delete" | "isolate" | "restore")))
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+}
+
 async fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     match name {
-        "ingall_get_status" => daemon_payload(IpcCommand::GetStatus).await,
-        "ingall_list_apps" => daemon_payload(IpcCommand::ListApps).await,
-        "ingall_list_rules" => daemon_payload(IpcCommand::ListRules).await,
-        "ingall_list_active_flows" => daemon_payload(IpcCommand::ListActiveFlows).await,
-        "ingall_list_ports" => daemon_payload(IpcCommand::ListPorts).await,
-        "ingall_run_threat_sweep" => daemon_payload(IpcCommand::RunThreatSweep).await,
-        "ingall_get_diagnostics" => daemon_payload(IpcCommand::GetDiagnostics).await,
-        "ingall_list_alerts" => {
-            let limit = args
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(50)
-                .clamp(1, 500) as usize;
-            daemon_payload(IpcCommand::ListAlerts { limit }).await
-        }
-        "ingall_toggle_rule" => {
-            let rule_id = req_str(args, "rule_id")?;
-            let enabled = args
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| "Missing required boolean argument: enabled".to_string())?;
-            daemon_payload(IpcCommand::ToggleRule { rule_id, enabled }).await
-        }
-        "ingall_delete_rule" => {
-            let rule_id = req_str(args, "rule_id")?;
-            daemon_payload(IpcCommand::DeleteRule { rule_id }).await
-        }
-        "ingall_set_app_isolation" => {
-            let app_id = req_str(args, "app_id")?;
-            let isolated = args
-                .get("isolated")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| "Missing required boolean argument: isolated".to_string())?;
-            daemon_payload(IpcCommand::SetAppIsolation { app_id, isolated }).await
-        }
-        "ingall_create_rule" => {
-            let rule_name = req_str(args, "name")?;
-            let scope = parse_scope(&req_str(args, "scope")?)?;
-            let action = parse_action(&req_str(args, "action")?)?;
-            let direction = parse_direction(&arg_str(args, "direction").unwrap_or_else(|| "outbound".into()))?;
-            let priority = args
-                .get("priority")
-                .and_then(Value::as_i64)
-                .unwrap_or(50)
-                .clamp(1, 99) as i32;
-            let protocol = parse_protocol(&arg_str(args, "protocol").unwrap_or_else(|| "any".into()))?;
-            let target = arg_str(args, "target").unwrap_or_default();
-            let mut criteria = RuleMatch::default();
-            match scope {
-                RuleScope::App => {
-                    if target.is_empty() {
-                        return Err("target (app_id) is required for app scope".into());
-                    }
-                    criteria.app_id = Some(target);
-                }
-                RuleScope::Bundle => {
-                    if target.is_empty() {
-                        return Err("target (bundle_id) is required for bundle scope".into());
-                    }
-                    criteria.bundle_id = Some(target);
-                }
-                RuleScope::Domain => {
-                    if target.is_empty() {
-                        return Err("target (domain) is required for domain scope".into());
-                    }
-                    criteria.domain = Some(target.to_ascii_lowercase());
-                }
-                RuleScope::Ip => {
-                    if target.is_empty() {
-                        return Err("target (IP) is required for ip scope".into());
-                    }
-                    criteria.ip = Some(target);
-                }
-                RuleScope::Cidr => {
-                    if target.is_empty() {
-                        return Err("target (CIDR) is required for cidr scope".into());
-                    }
-                    criteria.cidr = Some(target);
-                }
-                RuleScope::Country => {
-                    let code = target.to_ascii_uppercase();
-                    if code.len() != 2 || !code.chars().all(|c| c.is_ascii_alphabetic()) {
-                        return Err("target must be a two-letter country code for country scope".into());
-                    }
-                    criteria.country = Some(code);
-                }
-                RuleScope::Port | RuleScope::ListeningPort => {
-                    let port = target
-                        .parse::<u16>()
-                        .map_err(|_| "target must be a port number between 1 and 65535".to_string())?;
-                    if port == 0 {
-                        return Err("target must be a port number between 1 and 65535".into());
-                    }
-                    criteria.port = Some(port);
-                    if scope == RuleScope::ListeningPort {
-                        criteria.localhost_only = args
-                            .get("localhost_only")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true);
-                    }
-                }
-                RuleScope::Global => {}
-            }
-            if protocol != Protocol::Any {
-                criteria.protocol = Some(protocol);
-            }
-            daemon_payload(IpcCommand::CreateRule {
-                name: rule_name,
-                priority,
-                scope,
-                action,
-                direction,
-                match_criteria: criteria,
-            })
-            .await
-        }
-        "ingall_connection_integrity" => {
-            let loc = tauri::async_runtime::spawn_blocking(collect_local_location)
-                .await
-                .map_err(|e| format!("Location lookup failed: {e}"))?;
-            Ok(match loc {
-                Some(l) => serde_json::to_value(l).map_err(|e| e.to_string())?,
-                None => Value::Null,
-            })
-        }
-        "ingall_scan_network" => {
+        "ingall_status" => {
             let status = daemon_payload(IpcCommand::GetStatus).await?;
-            let flows = daemon_payload(IpcCommand::ListActiveFlows).await?;
-            let ports = daemon_payload(IpcCommand::ListPorts).await?;
-            let findings = daemon_payload(IpcCommand::RunThreatSweep).await?;
-            let posture = tauri::async_runtime::spawn_blocking(collect_local_location)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|l| serde_json::to_value(l).ok());
-            Ok(json!({
-                "status": status,
-                "active_flows": flows,
-                "listening_ports": ports,
-                "threat_sweep_findings": findings,
-                "connection_posture": posture
-            }))
+            let include_diag = args
+                .get("include_diagnostics")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if include_diag {
+                let diagnostics = daemon_payload(IpcCommand::GetDiagnostics).await?;
+                Ok(json!({ "status": status, "diagnostics": diagnostics }))
+            } else {
+                Ok(status)
+            }
+        }
+        "ingall_apps" => {
+            let action = arg_operation(args, "list");
+            match action.as_str() {
+                "list" => daemon_payload(IpcCommand::ListApps).await,
+                "isolate" | "restore" => {
+                    let app_id = req_str(args, "app_id")?;
+                    let isolated = action == "isolate";
+                    daemon_payload(IpcCommand::SetAppIsolation { app_id, isolated }).await
+                }
+                other => Err(format!("Unknown ingall_apps action: {other}")),
+            }
+        }
+        "ingall_rules" => {
+            let action = arg_operation(args, "list");
+            match action.as_str() {
+                "list" => daemon_payload(IpcCommand::ListRules).await,
+                "toggle" => {
+                    let rule_id = req_str(args, "rule_id")?;
+                    let enabled = args
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .ok_or_else(|| "Missing required boolean argument: enabled".to_string())?;
+                    daemon_payload(IpcCommand::ToggleRule { rule_id, enabled }).await
+                }
+                "delete" => {
+                    let rule_id = req_str(args, "rule_id")?;
+                    daemon_payload(IpcCommand::DeleteRule { rule_id }).await
+                }
+                "create" => {
+                    let rule_name = req_str(args, "name")?;
+                    let scope = parse_scope(&req_str(args, "scope")?)?;
+                    let rule_action =
+                        parse_action(&req_str(args, "action")?)?;
+                    let direction = parse_direction(
+                        &arg_str(args, "direction").unwrap_or_else(|| "outbound".into()),
+                    )?;
+                    let priority = args
+                        .get("priority")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(50)
+                        .clamp(1, 99) as i32;
+                    let protocol =
+                        parse_protocol(&arg_str(args, "protocol").unwrap_or_else(|| "any".into()))?;
+                    let target = arg_str(args, "target").unwrap_or_default();
+                    let mut criteria = RuleMatch::default();
+                    match scope {
+                        RuleScope::App => {
+                            if target.is_empty() {
+                                return Err("target (app_id) is required for app scope".into());
+                            }
+                            criteria.app_id = Some(target);
+                        }
+                        RuleScope::Bundle => {
+                            if target.is_empty() {
+                                return Err("target (bundle_id) is required for bundle scope".into());
+                            }
+                            criteria.bundle_id = Some(target);
+                        }
+                        RuleScope::Domain => {
+                            if target.is_empty() {
+                                return Err("target (domain) is required for domain scope".into());
+                            }
+                            criteria.domain = Some(target.to_ascii_lowercase());
+                        }
+                        RuleScope::Ip => {
+                            if target.is_empty() {
+                                return Err("target (IP) is required for ip scope".into());
+                            }
+                            criteria.ip = Some(target);
+                        }
+                        RuleScope::Cidr => {
+                            if target.is_empty() {
+                                return Err("target (CIDR) is required for cidr scope".into());
+                            }
+                            criteria.cidr = Some(target);
+                        }
+                        RuleScope::Country => {
+                            let code = target.to_ascii_uppercase();
+                            if code.len() != 2 || !code.chars().all(|c| c.is_ascii_alphabetic()) {
+                                return Err(
+                                    "target must be a two-letter country code for country scope".into()
+                                );
+                            }
+                            criteria.country = Some(code);
+                        }
+                        RuleScope::Port | RuleScope::ListeningPort => {
+                            let port = target
+                                .parse::<u16>()
+                                .map_err(|_| "target must be a port number between 1 and 65535".to_string())?;
+                            if port == 0 {
+                                return Err("target must be a port number between 1 and 65535".into());
+                            }
+                            criteria.port = Some(port);
+                            if scope == RuleScope::ListeningPort {
+                                criteria.localhost_only = args
+                                    .get("localhost_only")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(true);
+                            }
+                        }
+                        RuleScope::Global => {}
+                    }
+                    if protocol != Protocol::Any {
+                        criteria.protocol = Some(protocol);
+                    }
+                    daemon_payload(IpcCommand::CreateRule {
+                        name: rule_name,
+                        priority,
+                        scope,
+                        action: rule_action,
+                        direction,
+                        match_criteria: criteria,
+                    })
+                    .await
+                }
+                other => Err(format!("Unknown ingall_rules action: {other}")),
+            }
+        }
+        "ingall_network" => {
+            let view = arg_str(args, "view")
+                .unwrap_or_else(|| "scan".to_string())
+                .to_ascii_lowercase();
+            let alerts_limit = args
+                .get("alerts_limit")
+                .and_then(Value::as_u64)
+                .map(|n| n.clamp(1, 500) as usize);
+            match view.as_str() {
+                "flows" => daemon_payload(IpcCommand::ListActiveFlows).await,
+                "ports" => daemon_payload(IpcCommand::ListPorts).await,
+                "alerts" => {
+                    daemon_payload(IpcCommand::ListAlerts {
+                        limit: alerts_limit.unwrap_or(50),
+                    })
+                    .await
+                }
+                "sweep" => daemon_payload(IpcCommand::RunThreatSweep).await,
+                "posture" | "connection" | "integrity" => {
+                    let loc = tauri::async_runtime::spawn_blocking(collect_local_location)
+                        .await
+                        .map_err(|e| format!("Location lookup failed: {e}"))?;
+                    Ok(match loc {
+                        Some(l) => serde_json::to_value(l).map_err(|e| e.to_string())?,
+                        None => Value::Null,
+                    })
+                }
+                "scan" | "all" => {
+                    let status = daemon_payload(IpcCommand::GetStatus).await?;
+                    let flows = daemon_payload(IpcCommand::ListActiveFlows).await?;
+                    let ports = daemon_payload(IpcCommand::ListPorts).await?;
+                    let alerts = daemon_payload(IpcCommand::ListAlerts {
+                        limit: alerts_limit.unwrap_or(20),
+                    })
+                    .await?;
+                    let findings = daemon_payload(IpcCommand::RunThreatSweep).await?;
+                    let posture = tauri::async_runtime::spawn_blocking(collect_local_location)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|l| serde_json::to_value(l).ok());
+                    Ok(json!({
+                        "status": status,
+                        "active_flows": flows,
+                        "listening_ports": ports,
+                        "alerts": alerts,
+                        "threat_sweep_findings": findings,
+                        "connection_posture": posture
+                    }))
+                }
+                other => Err(format!("Unknown ingall_network view: {other}")),
+            }
         }
         other => Err(format!("Unknown tool: {other}")),
     }
@@ -1106,15 +1105,10 @@ mod tests {
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
             .collect();
-        for expected in [
-            "ingall_get_status",
-            "ingall_list_rules",
-            "ingall_create_rule",
-            "ingall_connection_integrity",
-            "ingall_scan_network",
-        ] {
+        for expected in ["ingall_status", "ingall_rules", "ingall_apps", "ingall_network"] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
+        assert_eq!(tools.as_array().unwrap().len(), 4);
         for tool in tools.as_array().unwrap() {
             assert!(tool.get("inputSchema").is_some());
             assert!(tool.get("description").is_some());

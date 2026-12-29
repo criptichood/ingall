@@ -61,7 +61,7 @@ The complete write-up lives in [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
 
 ## Local agent access (MCP)
 
-Settings → **Local agent access (MCP)** can start a temporary MCP endpoint on `127.0.0.1` with a random bearer token and a chosen expiry (15 minutes up to 30 days, or a custom duration). The listener stops automatically when the grant expires or is revoked. Agents can read status, rules, apps, flows, alerts, ports, threat findings and connection integrity, run a combined network scan, and create, toggle or delete rules and isolation settings. Timezone changes stay in the UI with the native administrator prompt.
+The **MCP access** page can start a temporary MCP endpoint on `127.0.0.1` with a random bearer token and a chosen expiry (15 minutes up to 30 days, or a custom duration). The listener stops automatically when the grant expires or is revoked. Four grouped tools expose status/diagnostics (`ingall_status`), rule list/create/toggle/delete (`ingall_rules`), app list/isolate/restore (`ingall_apps`), and network flows, ports, alerts, threat sweep, connection posture or a combined scan (`ingall_network`). Timezone changes stay in the UI with the native administrator prompt.
 
 Security: token required on every request, browser origins rejected, in-memory token only, per-agent sessions listed with individual suspend/resume, and an in-memory audit log of tool calls. No cloud AI client is embedded; point your own local agent at the endpoint and token shown in Settings.
 

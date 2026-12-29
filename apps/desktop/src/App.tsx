@@ -33,6 +33,8 @@ import { SweepView } from "./views/SweepView";
 import { NewRuleInput, RulesView } from "./views/RulesView";
 import { AlertsView } from "./views/AlertsView";
 import { DocsView } from "./views/DocsView";
+import { LogsView } from "./views/LogsView";
+import { McpView } from "./views/McpView";
 import { SettingsView } from "./views/SettingsView";
 
 const NAV_ICONS: Record<NavView, string> = {
@@ -45,6 +47,8 @@ const NAV_ICONS: Record<NavView, string> = {
   map: "globe",
   ports: "ports",
   docs: "book",
+  logs: "terminal",
+  mcp: "link",
   settings: "gear",
 };
 
@@ -786,7 +790,7 @@ export function App() {
     { label: "Overview", items: ["dashboard"] },
     { label: "Protect", items: ["firewall", "rules", "alerts", "sweep"] },
     { label: "Network", items: ["monitor", "map", "ports"] },
-    { label: "System", items: ["docs", "settings"] },
+    { label: "System", items: ["docs", "logs", "mcp", "settings"] },
   ];
 
   const badgeFor = (v: NavView): { text: string; cls: string } | null => {
@@ -1202,6 +1206,15 @@ export function App() {
                 />
               )}
               {view === "docs" && <DocsView status={status} />}
+              {view === "logs" && (
+                <LogsView
+                  status={status}
+                  diagnostics={diagnostics}
+                  onRefresh={refresh}
+                  onNotify={notify}
+                />
+              )}
+              {view === "mcp" && <McpView onNotify={notify} />}
               {view === "settings" && (
                 <SettingsView
                   status={status}
@@ -1217,6 +1230,7 @@ export function App() {
                   onRefresh={refresh}
                   onNotify={notify}
                   onInstallProtection={status?.capabilities.os === "macos" ? enableProtection : undefined}
+                  onOpenLogs={() => setView("logs")}
                 />
               )}
             </main>
