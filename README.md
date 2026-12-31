@@ -1,95 +1,98 @@
 # Ingall Firewall
 
-A macOS application firewall with a Tauri + React desktop UI and a privileged Rust control-plane daemon (`ingalld`). It combines packet-level blocking with flow observation, per-app usage accounting, and a deterministic threat sweep.
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
+![Platform](https://img.shields.io/badge/macOS-Tauri%202%20%2B%20Rust-111827)
+![Status](https://img.shields.io/badge/status-early%20release-orange)
 
-**Read first:** On macOS, true per-application blocking needs a paid Apple Developer Program membership and a signed Network Extension entitlement. The current macOS backend uses a kernel PF anchor for IP, CIDR, country, port, protocol, and panic rules, with best-effort destination-IP isolation for apps. See [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) for the full explanation and [`docs/CROSS_PLATFORM.md`](docs/CROSS_PLATFORM.md) for Linux and Windows status.
+A macOS application firewall with a Tauri + React desktop UI and a privileged Rust daemon (`ingalld`). It runs kernel packet filtering through a PF anchor, exposes live traffic and per-app usage, flags exposure in a threat sweep, and offers optional local MCP access for agents.
+
+<p align="center">
+  <img src="assets/screenshots/dashboard.png" alt="Ingall Firewall dashboard with usage by app, host, and traffic type" width="100%">
+</p>
+
+## Features
+
+- **Kernel PF enforcement:** panic killswitch, IP/CIDR, country, port + protocol, default-block rules.
+- **Visibility:** live flows, destination map, open ports, per-app usage, and per-app duration/host breakdowns.
+- **App control:** application inventory with signing checks, signature mismatch warnings, and best-effort app isolation.
+- **Threat sweep:** grouped exposed ports, signature mismatches, blocked bursts, and bypass checks.
+- **Connection integrity:** egress IP, VPN/proxy detection, timezone alignment, DNS, and IPv4/IPv6 route checks.
+- **Local agent MCP:** named, expiring grants for local agents with per-grant tokens, suspend/resume, and activity audit.
+- **Boot persistence:** macOS installer registers a root `LaunchDaemon` and PF anchor that come back after reboot.
 
 ## Screenshots
 
-### Dashboard
+<p align="center">
+  <img src="assets/screenshots/live-traffic.png" alt="Live traffic view with bandwidth chart and flow stream" width="49%">
+  &nbsp;
+  <img src="assets/screenshots/applications.png" alt="Applications view with app identity and isolation controls" width="49%">
+</p>
 
-Per-app, host, and traffic-type usage for the selected window, with icon-colored bars and direct links to app details.
+<p align="center"><sub>Live traffic and Applications</sub></p>
 
-![Ingall Firewall dashboard showing data usage and per-application bars](assets/screenshots/dashboard.png)
+## Quick start
 
-### Live traffic
-
-Live per-application bandwidth and flow stream, with top talkers scrolling in a fixed-height panel.
-
-![Ingall Firewall live traffic view showing bandwidth by application and active flows](assets/screenshots/live-traffic.png)
-
-### Applications
-
-Application inventory with signing details, per-app network access, isolation controls, and recent blocked connections.
-
-![Ingall Firewall applications view with app list, identity panel, and isolation controls](assets/screenshots/applications.png)
-
-## Repository layout
-
-```
-crates/                Rust workspace
-  core/                  domain model, policy engine, IPC types
-  storage/               SQLite (WAL) storage and rule journal
-  osnet/                 OS backends (macOS PF, Linux nftables, Windows firewall)
-  daemon/                ingalld, telemetry monitor, IPC server
-  cli/                   ingall command-line client
-  geoip/                 offline CIDR / ASN country lookup
-  sweep/                 deterministic threat-sweep heuristics
-apps/desktop/          Tauri v2 shell + React 19 / TypeScript UI
-native/macos-extension/  Swift Network Extension scaffold (signing required)
-packaging/             launchd, systemd, polkit, Windows service manifests
-scripts/               build, package, install, uninstall
-docs/                  architecture, limitations, cross-platform notes
-```
-
-## Build and run (macOS)
+Build and install on macOS:
 
 ```sh
-make dmg            # frontend, Tauri release app, ingalld, .dmg, and .pkg
-make install-macos  # stop old processes, install the app and background daemon
-make verify         # format, clippy, tests, UI build, Tauri check
+make dmg
+open apps/desktop/src-tauri/target/release/bundle/pkg/*.pkg
 ```
 
-Build outputs under `apps/desktop/src-tauri/target/release/bundle/`:
+The `.pkg` installer asks for an administrator password once and installs the app, root daemon, boot `LaunchDaemon`, and PF anchor. Use the in-app **Settings -> Update / repair protection...** action to refresh the privileged daemon from the package bundled inside the app. It never downloads from the internet.
 
-- `macos/Ingall Firewall.app` (includes the protection package used by the in-app enable-protection action)
-- `dmg/Ingall Firewall_<version>_<arch>.dmg`
-- `pkg/Ingall Firewall_<version>_<arch>.pkg` (full installer for app, root daemon, LaunchDaemon, and PF anchor)
-- `pkg-helper/Ingall Protection.pkg` (updates or repairs the root daemon only)
+For a build-only check:
 
-## Enforcement backends
+```sh
+make verify
+```
 
-| Backend | Mode | What it enforces |
-|---|---|---|
-| `macos-pf` | Root daemon with PF anchor | Panic, port with protocol, IP, CIDR, country, default-block; best-effort destination-IP isolation for apps. |
-| `macos-ne` | Signed Network Extension (not shipped) | Full per-app, per-protocol, per-port flow verdicts. Requires paid Apple Developer signing. |
-| `macos-ne-bridge` | User daemon without root | Observe-only: records events, never claims packet enforcement. |
-| `linux-nft` | Root daemon with nftables | Panic, port/protocol, IP, CIDR, country, default-block, and per-app cgroup isolation. Compiled and tested; not yet run on a real Linux host. |
-| `windows-firewall` | Elevated service with `netsh advfirewall` | Panic, port/protocol, IP, CIDR, country, default-block, and per-executable rules. Compiled and tested; not yet run on a real Windows host. |
+## Platform support
 
-For full enforcement details and caveats, see [`docs/CROSS_PLATFORM.md`](docs/CROSS_PLATFORM.md) and [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
+| Platform | Status |
+| --- | --- |
+| macOS | PF enforcement and desktop UI active. Exact per-app blocking requires a paid Apple Developer ID and Network Extension entitlement. |
+| Linux | nftables + cgroup backend implemented and rule-tested; not yet verified on a real Linux host. |
+| Windows | `netsh advfirewall` backend implemented and rule-tested; not yet verified on a real Windows host. |
 
-## Known limitations
-
-- macOS per-app enforcement needs a paid Developer ID and Network Extension entitlement; PF cannot match processes.
-- PF app isolation is best-effort: new destination IPs can pass briefly before the monitor adds them to the PF table.
-- GeoIP is offline and country-level only. Domain rules and `Allow` rules are not enforced at the packet layer on macOS.
-- Linux and Windows backends are implemented in source but have not been tested on real machines yet.
-- The app is locally signed for development; public distribution needs Developer ID signing and notarization.
-
-The complete write-up lives in [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
+See [`docs/CROSS_PLATFORM.md`](docs/CROSS_PLATFORM.md) for the backend matrix.
 
 ## Local agent access (MCP)
 
-The **MCP access** page manages multiple named grants, one per agent (for example OpenCode, Antigravity, Claude Code). Each grant has its own random bearer token and expiry (15 minutes up to 30 days, or custom), and can be extended, suspended/resumed, or removed independently. Credentials are hidden by default and can be revealed temporarily while copying config. When a grant expires its requests are rejected, but its name, token, and session history are retained in memory so adding time resumes the same agent configuration without reconfiguring it. Removing a grant revokes its token; removing the last grant stops the local listener. Four grouped tools expose status/diagnostics (`ingall_status`), rule list/create/toggle/delete (`ingall_rules`), app list/isolate/restore (`ingall_apps`), and network flows, ports, alerts, threat sweep, connection posture or a combined scan (`ingall_network`). Timezone changes stay in the UI with the native administrator prompt.
+Use the **MCP access** page to create one named grant per agent. Each grant has its own token, expiry, extend, suspend, and remove controls. Credentials are hidden until revealed, and expired grants keep their token so extending time resumes the same agent configuration.
 
-Security: MCP is off by default and can only be created from the app UI; there is no CLI flag, URL handler, or background trigger. Every request needs the grant bearer token (256-bit random, memory only, constant-time compare), Host must be localhost/127.0.0.1, browser origins are rejected, and responses are marked no-store. Suspending a grant blocks all requests using its token; suspending an agent session also blocks new initialize attempts for that grant until resumed or removed. Each grant records which reported client ran which action in the **Logs → MCP activity** view (rule changes, scans, posture checks, denials, session events), and diagnostics export includes the audit. Audit and grants are in-memory for the current app session. No cloud AI client is embedded.
+The endpoint binds to `127.0.0.1` only and is off until a grant exists. Four grouped tools are exposed: `ingall_status`, `ingall_rules`, `ingall_apps`, and `ingall_network`. Actions and denials are recorded under **Logs -> MCP activity**.
+
+## Limitations
+
+- True per-app blocking on macOS needs a paid Apple Developer Program membership, Developer ID signing, and a Network Extension entitlement. PF enforcement covers packet rules; app isolation is best-effort destination-IP blocking.
+- GeoIP is offline and country-level only. Domain and Allow rules are not enforced at the packet layer on macOS.
+- Linux and Windows backends have not yet been run on real machines.
+- Public distribution needs Developer ID signing and notarization.
+
+Full details: [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
+
+## Project structure
+
+```
+crates/          Rust workspace: core, storage, osnet, daemon, cli, geoip, sweep
+apps/desktop/    Tauri v2 shell + React 19 / TypeScript UI
+native/          macOS Network Extension scaffold
+packaging/       launchd, systemd, polkit, Windows service manifests
+scripts/         build, package, install, uninstall
+docs/            limitations, cross-platform notes, architecture
+assets/          README screenshots
+```
 
 ## Development
 
-- UI: `cd apps/desktop && npm run typecheck && npm run build`
-- Rust workspace: `cargo test --workspace`
-- Tauri shell: `cd apps/desktop/src-tauri && cargo check && cargo test`
-- PF rules are syntax-checked in tests with `/sbin/pfctl -n -f -`.
+```sh
+cargo test --workspace
+cd apps/desktop && npm run typecheck && npm run build
+```
 
-Logs are written to `~/Library/Logs/Ingall/` in user mode and `/Library/Logs/Ingall/` for the root daemon (`setup.log`, `ingalld.out.log`, `ingalld.err.log`).
+The Tauri shell lives in `apps/desktop/src-tauri`; PF rule generation is syntax-checked in tests with `/sbin/pfctl -n -f -`. Daemon logs are in `~/Library/Logs/Ingall/` (user mode) or `/Library/Logs/Ingall/` (root daemon).
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Third-party attributions are listed in [`NOTICE.md`](NOTICE.md).
