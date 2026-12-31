@@ -4,6 +4,26 @@ A macOS application firewall with a Tauri + React desktop UI and a privileged Ru
 
 **Read first:** On macOS, true per-application blocking needs a paid Apple Developer Program membership and a signed Network Extension entitlement. The current macOS backend uses a kernel PF anchor for IP, CIDR, country, port, protocol, and panic rules, with best-effort destination-IP isolation for apps. See [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) for the full explanation and [`docs/CROSS_PLATFORM.md`](docs/CROSS_PLATFORM.md) for Linux and Windows status.
 
+## Screenshots
+
+### Dashboard
+
+Per-app, host, and traffic-type usage for the selected window, with icon-colored bars and direct links to app details.
+
+![Ingall Firewall dashboard showing data usage and per-application bars](assets/screenshots/dashboard.png)
+
+### Live traffic
+
+Live per-application bandwidth and flow stream, with top talkers scrolling in a fixed-height panel.
+
+![Ingall Firewall live traffic view showing bandwidth by application and active flows](assets/screenshots/live-traffic.png)
+
+### Applications
+
+Application inventory with signing details, per-app network access, isolation controls, and recent blocked connections.
+
+![Ingall Firewall applications view with app list, identity panel, and isolation controls](assets/screenshots/applications.png)
+
 ## Repository layout
 
 ```
