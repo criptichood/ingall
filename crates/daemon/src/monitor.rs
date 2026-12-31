@@ -124,10 +124,15 @@ fn parse_remote_endpoint(name: &str) -> Option<(IpAddr, u16)> {
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn is_local_only(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast(),
+        IpAddr::V4(v4) => {
+            v4.is_loopback() || v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast()
+        }
         IpAddr::V6(v6) => {
             let first = v6.segments()[0];
-            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || (first & 0xffc0) == 0xfe80
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (first & 0xffc0) == 0xfe80
         }
     }
 }
@@ -304,7 +309,9 @@ fn ingest_sample(
                 );
                 total_in_delta = total_in_delta.saturating_add(din);
                 total_out_delta = total_out_delta.saturating_add(dout);
-                let entry = per_app_rates.entry(app.display_name.clone()).or_insert((0, 0));
+                let entry = per_app_rates
+                    .entry(app.display_name.clone())
+                    .or_insert((0, 0));
                 entry.0 = entry.0.saturating_add(din);
                 entry.1 = entry.1.saturating_add(dout);
                 service.record_live_usage(
@@ -330,7 +337,13 @@ fn ingest_sample(
         if c.is_loopback {
             continue;
         }
-        let flow_id = format!("live-{}-{}-{}-{}", c.pid, c.dest_ip, c.dest_port, proto_tag(c.protocol));
+        let flow_id = format!(
+            "live-{}-{}-{}-{}",
+            c.pid,
+            c.dest_ip,
+            c.dest_port,
+            proto_tag(c.protocol)
+        );
         if !seen_flows.insert(flow_id.clone()) {
             continue;
         }
@@ -377,10 +390,7 @@ fn ingest_sample(
                         "blocked process pid {} ({}) via {}",
                         c.pid,
                         app.display_name,
-                        decision
-                            .matched_rule_name
-                            .as_deref()
-                            .unwrap_or("policy")
+                        decision.matched_rule_name.as_deref().unwrap_or("policy")
                     )),
                     Ok(false) => {}
                     Err(e) => enforcement_logs.push(format!(
@@ -394,10 +404,7 @@ fn ingest_sample(
                         c.dest_ip,
                         c.dest_port,
                         app.display_name,
-                        decision
-                            .matched_rule_name
-                            .as_deref()
-                            .unwrap_or("policy")
+                        decision.matched_rule_name.as_deref().unwrap_or("policy")
                     )),
                     Ok(false) => {}
                     Err(e) => enforcement_logs.push(format!(
@@ -533,7 +540,7 @@ TST=ESTABLISHED
         assert_eq!(conns[0].protocol, Protocol::Tcp);
         assert_eq!(conns[0].dest_ip, "142.250.72.14".parse::<IpAddr>().unwrap());
         assert_eq!(conns[0].dest_port, 443);
-        assert_eq!(conns[0].is_loopback, false);
+        assert!(!conns[0].is_loopback);
 
         assert_eq!(conns[1].protocol, Protocol::Udp);
         assert_eq!(conns[1].dest_ip, "8.8.8.8".parse::<IpAddr>().unwrap());
@@ -541,7 +548,10 @@ TST=ESTABLISHED
 
         assert_eq!(conns[2].pid, 99);
         assert_eq!(conns[2].command, "curl");
-        assert_eq!(conns[2].dest_ip, "2001:4860:4860::8888".parse::<IpAddr>().unwrap());
+        assert_eq!(
+            conns[2].dest_ip,
+            "2001:4860:4860::8888".parse::<IpAddr>().unwrap()
+        );
         assert_eq!(conns[2].dest_port, 443);
     }
 
@@ -560,10 +570,9 @@ TST=ESTABLISHED
     }
 }
 
-
 /* ==========================================================================
-   Platform monitor dispatcher + Linux / Windows telemetry
-   ========================================================================== */
+Platform monitor dispatcher + Linux / Windows telemetry
+========================================================================== */
 pub fn spawn_platform_monitor(service: Arc<DaemonService>) {
     #[cfg(target_os = "macos")]
     {
@@ -637,7 +646,13 @@ fn ingest_simple(
         if is_local_only(c.dest_ip) {
             continue;
         }
-        let flow_id = format!("live-{}-{}-{}-{}", c.pid, c.dest_ip, c.dest_port, proto_tag(c.protocol));
+        let flow_id = format!(
+            "live-{}-{}-{}-{}",
+            c.pid,
+            c.dest_ip,
+            c.dest_port,
+            proto_tag(c.protocol)
+        );
         if !seen.insert(flow_id.clone()) {
             continue;
         }
@@ -689,7 +704,10 @@ fn ingest_simple(
                         decision.matched_rule_name.as_deref().unwrap_or("policy")
                     )),
                     Ok(false) => {}
-                    Err(e) => logs.push(format!("enforcement error for {} (pid {}): {e}", app.display_name, c.pid)),
+                    Err(e) => logs.push(format!(
+                        "enforcement error for {} (pid {}): {e}",
+                        app.display_name, c.pid
+                    )),
                 }
             }
             service.record_blocked_nonblocking(BlockedEvent {
@@ -753,7 +771,12 @@ fn ingest_simple(
         blocked_per_sec: blocked_this_tick,
         per_app: Vec::new(),
     });
-    let _ = debug!(in_bps = per_sec(total_in_delta), out_bps = per_sec(total_out_delta), dt_ms, "network telemetry sample");
+    let _ = debug!(
+        in_bps = per_sec(total_in_delta),
+        out_bps = per_sec(total_out_delta),
+        dt_ms,
+        "network telemetry sample"
+    );
 }
 
 /* ---- Linux: `ss -tunapH` sockets + /proc/net/dev byte counters ---- */
@@ -844,17 +867,35 @@ pub fn spawn_linux_live_monitor(service: Arc<DaemonService>) {
         loop {
             interval.tick().await;
             let dt_ms = last_tick
-                .map(|p| std::time::Instant::now().duration_since(p).as_millis().max(1) as u64)
+                .map(|p| {
+                    std::time::Instant::now()
+                        .duration_since(p)
+                        .as_millis()
+                        .max(1) as u64
+                })
                 .unwrap_or(1000);
             last_tick = Some(std::time::Instant::now());
             let svc = Arc::clone(&service);
-            let res = tokio::task::spawn_blocking(move || (sample_linux_sockets(), sample_linux_dev_bytes())).await;
+            let res = tokio::task::spawn_blocking(move || {
+                (sample_linux_sockets(), sample_linux_dev_bytes())
+            })
+            .await;
             match res {
                 Ok((conns, (rx, tx))) => {
-                    let (din, dout) = prev.map(|(prx, ptx)| (rx.saturating_sub(prx), tx.saturating_sub(ptx))).unwrap_or((0, 0));
+                    let (din, dout) = prev
+                        .map(|(prx, ptx)| (rx.saturating_sub(prx), tx.saturating_sub(ptx)))
+                        .unwrap_or((0, 0));
                     prev = Some((rx, tx));
                     let now = chrono::Utc::now();
-                    ingest_simple(&svc, conns, din, dout, dt_ms, now.timestamp_millis(), now.timestamp());
+                    ingest_simple(
+                        &svc,
+                        conns,
+                        din,
+                        dout,
+                        dt_ms,
+                        now.timestamp_millis(),
+                        now.timestamp(),
+                    );
                 }
                 Err(e) => warn!(error = %e, "Linux live monitor tick failed"),
             }
@@ -891,7 +932,10 @@ fn windows_process_paths(pids: &[u32]) -> HashMap<u32, String> {
 
 #[cfg(target_os = "windows")]
 fn sample_windows_sockets() -> Vec<SimpleConn> {
-    let Ok(out) = std::process::Command::new("netstat").args(["-ano"]).output() else {
+    let Ok(out) = std::process::Command::new("netstat")
+        .args(["-ano"])
+        .output()
+    else {
         return Vec::new();
     };
     let text = String::from_utf8_lossy(&out.stdout);
@@ -902,7 +946,9 @@ fn sample_windows_sockets() -> Vec<SimpleConn> {
             continue;
         }
         let (proto, foreign, pid_s) = match cols[0] {
-            "TCP" if cols.len() >= 5 && cols[3] == "ESTABLISHED" => (Protocol::Tcp, cols[2], cols[4]),
+            "TCP" if cols.len() >= 5 && cols[3] == "ESTABLISHED" => {
+                (Protocol::Tcp, cols[2], cols[4])
+            }
             "UDP" if cols.len() >= 4 => (Protocol::Udp, cols[2], cols[3]),
             _ => continue,
         };
@@ -945,7 +991,12 @@ pub fn spawn_windows_live_monitor(service: Arc<DaemonService>) {
         loop {
             interval.tick().await;
             let dt_ms = last_tick
-                .map(|p| std::time::Instant::now().duration_since(p).as_millis().max(1) as u64)
+                .map(|p| {
+                    std::time::Instant::now()
+                        .duration_since(p)
+                        .as_millis()
+                        .max(1) as u64
+                })
                 .unwrap_or(1000);
             last_tick = Some(std::time::Instant::now());
             let svc = Arc::clone(&service);
@@ -955,7 +1006,15 @@ pub fn spawn_windows_live_monitor(service: Arc<DaemonService>) {
                     let now = chrono::Utc::now();
                     // Per-app throughput needs ETW/IP-Helper counters (not wired yet);
                     // flows, policy evaluation and blocking work without it.
-                    ingest_simple(&svc, conns, 0, 0, dt_ms, now.timestamp_millis(), now.timestamp());
+                    ingest_simple(
+                        &svc,
+                        conns,
+                        0,
+                        0,
+                        dt_ms,
+                        now.timestamp_millis(),
+                        now.timestamp(),
+                    );
                 }
                 Err(e) => warn!(error = %e, "Windows live monitor tick failed"),
             }

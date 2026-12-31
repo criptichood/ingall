@@ -15,9 +15,7 @@
 
 use crate::{collect_local_location, send_daemon_command};
 use base64::Engine as _;
-use ingall_core::{
-    Direction, IpcCommand, Protocol, RuleAction, RuleMatch, RuleScope, API_VERSION,
-};
+use ingall_core::{Direction, IpcCommand, Protocol, RuleAction, RuleMatch, RuleScope, API_VERSION};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -158,6 +156,7 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_audit_entry(
     st: &mut McpState,
     grant_id: Option<String>,
@@ -385,7 +384,9 @@ pub async fn mcp_extend_grant(grant_id: String, extra_secs: u64) -> Result<McpSt
                 .ok_or_else(|| "MCP grant not found.".to_string())?;
             let old_expiry = grant.expires_at_ms;
             let base = if old_expiry > now { old_expiry } else { now };
-            let new_expiry = base.saturating_add(extra_secs.saturating_mul(1000)).min(cap);
+            let new_expiry = base
+                .saturating_add(extra_secs.saturating_mul(1000))
+                .min(cap);
             if new_expiry <= old_expiry && old_expiry > now {
                 return Err("Grant is already at the 30-day maximum window.".to_string());
             }
@@ -478,7 +479,8 @@ pub fn mcp_suspend_session(session_id: String, suspended: bool) -> Result<McpSta
             "session_resumed"
         },
         if suspended {
-            "Agent session suspended by user; new sessions for this grant are blocked until resumed".into()
+            "Agent session suspended by user; new sessions for this grant are blocked until resumed"
+                .into()
         } else {
             "Agent session resumed by user".into()
         },
@@ -540,8 +542,11 @@ async fn run_server(listener: TcpListener, shared: Arc<Mutex<McpState>>, port: u
             Ok(Ok((stream, _peer))) => {
                 let st = shared.clone();
                 tokio::spawn(async move {
-                    let _ = tokio::time::timeout(Duration::from_secs(20), handle_connection(stream, st))
-                        .await;
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(20),
+                        handle_connection(stream, st),
+                    )
+                    .await;
                 });
             }
             Ok(Err(_)) => {
@@ -670,11 +675,23 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
     };
     // Reject browser-originated requests (DNS rebinding / CSRF hardening).
     if req.headers.contains_key("origin") {
-        write_http(&mut stream, 403, Some(&json!({"error": "Browser origins are not allowed"})), &[]).await;
+        write_http(
+            &mut stream,
+            403,
+            Some(&json!({"error": "Browser origins are not allowed"})),
+            &[],
+        )
+        .await;
         return;
     }
     let Some(host) = req.headers.get("host") else {
-        write_http(&mut stream, 400, Some(&json!({"error": "Missing Host header"})), &[]).await;
+        write_http(
+            &mut stream,
+            400,
+            Some(&json!({"error": "Missing Host header"})),
+            &[],
+        )
+        .await;
         return;
     };
     let h = host.to_ascii_lowercase();
@@ -683,7 +700,13 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         || h == "localhost"
         || h.starts_with("localhost:"))
     {
-        write_http(&mut stream, 403, Some(&json!({"error": "Invalid Host header"})), &[]).await;
+        write_http(
+            &mut stream,
+            403,
+            Some(&json!({"error": "Invalid Host header"})),
+            &[],
+        )
+        .await;
         return;
     }
     // Authentication: match the bearer token against every grant (constant
@@ -692,7 +715,11 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         let mut st = shared.lock().unwrap();
         mark_expiries(&mut st);
         let now = now_ms();
-        let header = req.headers.get("authorization").map(String::as_str).unwrap_or("");
+        let header = req
+            .headers
+            .get("authorization")
+            .map(String::as_str)
+            .unwrap_or("");
         let token = header
             .strip_prefix("Bearer ")
             .or_else(|| header.strip_prefix("bearer "));
@@ -757,7 +784,13 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         return;
     }
     if req.path != "/mcp" {
-        write_http(&mut stream, 404, Some(&json!({"error": "Use POST /mcp"})), &[]).await;
+        write_http(
+            &mut stream,
+            404,
+            Some(&json!({"error": "Use POST /mcp"})),
+            &[],
+        )
+        .await;
         return;
     }
     if req.method == "GET" {
@@ -771,14 +804,30 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         return;
     }
     if req.method != "POST" {
-        write_http(&mut stream, 405, Some(&json!({"error": "Method not allowed"})), &[("Allow", "POST")]).await;
+        write_http(
+            &mut stream,
+            405,
+            Some(&json!({"error": "Method not allowed"})),
+            &[("Allow", "POST")],
+        )
+        .await;
         return;
     }
     let Ok(message) = serde_json::from_slice::<Value>(&req.body) else {
-        write_http(&mut stream, 400, Some(&json_rpc_error(Value::Null, -32700, "Parse error")), &[]).await;
+        write_http(
+            &mut stream,
+            400,
+            Some(&json_rpc_error(Value::Null, -32700, "Parse error")),
+            &[],
+        )
+        .await;
         return;
     };
-    let method = message.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+    let method = message
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let id = message.get("id").cloned();
     let session_header = req.headers.get("mcp-session-id").cloned();
 
@@ -799,17 +848,23 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
             }
         };
         let client_name = clean_field(
-            message.pointer("/params/clientInfo/name").and_then(Value::as_str),
+            message
+                .pointer("/params/clientInfo/name")
+                .and_then(Value::as_str),
             80,
             "unknown-client",
         );
         let client_version = clean_field(
-            message.pointer("/params/clientInfo/version").and_then(Value::as_str),
+            message
+                .pointer("/params/clientInfo/version")
+                .and_then(Value::as_str),
             40,
             "",
         );
         let requested_version = clean_field(
-            message.pointer("/params/protocolVersion").and_then(Value::as_str),
+            message
+                .pointer("/params/protocolVersion")
+                .and_then(Value::as_str),
             32,
             "2025-03-26",
         );
@@ -917,7 +972,11 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         write_http(
             &mut stream,
             400,
-            Some(&json_rpc_error(id_value, -32001, "Missing Mcp-Session-Id header; call initialize first")),
+            Some(&json_rpc_error(
+                id_value,
+                -32001,
+                "Missing Mcp-Session-Id header; call initialize first",
+            )),
             &[],
         )
         .await;
@@ -942,7 +1001,11 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         write_http(
             &mut stream,
             404,
-            Some(&json_rpc_error(id_value, -32001, "Unknown MCP session; call initialize")),
+            Some(&json_rpc_error(
+                id_value,
+                -32001,
+                "Unknown MCP session; call initialize",
+            )),
             &[],
         )
         .await;
@@ -964,7 +1027,11 @@ async fn handle_connection(mut stream: TcpStream, shared: Arc<Mutex<McpState>>) 
         write_http(
             &mut stream,
             403,
-            Some(&json_rpc_error(id_value, -32001, "Session suspended by user")),
+            Some(&json_rpc_error(
+                id_value,
+                -32001,
+                "Session suspended by user",
+            )),
             &[],
         )
         .await;
@@ -1137,10 +1204,16 @@ fn audit_action(tool: &str, args: &Value) -> String {
         "ingall_apps" => format!("ingall_apps.{}", arg_operation(args, "list")),
         "ingall_network" => format!(
             "ingall_network.{}",
-            arg_str(args, "view").unwrap_or_else(|| "scan".to_string()).to_ascii_lowercase()
+            arg_str(args, "view")
+                .unwrap_or_else(|| "scan".to_string())
+                .to_ascii_lowercase()
         ),
         "ingall_status" => {
-            if args.get("include_diagnostics").and_then(Value::as_bool).unwrap_or(false) {
+            if args
+                .get("include_diagnostics")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 "ingall_status.diagnostics".to_string()
             } else {
                 "ingall_status.read".to_string()
@@ -1155,7 +1228,10 @@ fn json_len(v: Option<&Value>, key: Option<&str>) -> usize {
         Some(k) => v.and_then(|root| root.get(k)),
         None => v,
     };
-    value.and_then(Value::as_array).map(|a| a.len()).unwrap_or(0)
+    value
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0)
 }
 
 fn json_string(v: Option<&Value>, key: &str) -> Option<String> {
@@ -1258,7 +1334,11 @@ fn audit_detail(tool: &str, args: &Value, result: Option<&Value>) -> String {
             ),
         },
         ("ingall_status", Some(_)) => {
-            if args.get("include_diagnostics").and_then(Value::as_bool).unwrap_or(false) {
+            if args
+                .get("include_diagnostics")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 "Read daemon status and diagnostics".into()
             } else {
                 "Read daemon status".into()
@@ -1342,7 +1422,14 @@ fn parse_protocol(raw: &str) -> Result<Protocol, String> {
 
 fn arg_operation(args: &Value, default: &str) -> String {
     arg_str(args, "operation")
-        .or_else(|| arg_str(args, "action").filter(|a| matches!(a.to_ascii_lowercase().as_str(), "list" | "create" | "toggle" | "delete" | "isolate" | "restore")))
+        .or_else(|| {
+            arg_str(args, "action").filter(|a| {
+                matches!(
+                    a.to_ascii_lowercase().as_str(),
+                    "list" | "create" | "toggle" | "delete" | "isolate" | "restore"
+                )
+            })
+        })
         .unwrap_or_else(|| default.to_string())
         .to_ascii_lowercase()
 }
@@ -1393,8 +1480,7 @@ async fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                 "create" => {
                     let rule_name = req_str(args, "name")?;
                     let scope = parse_scope(&req_str(args, "scope")?)?;
-                    let rule_action =
-                        parse_action(&req_str(args, "action")?)?;
+                    let rule_action = parse_action(&req_str(args, "action")?)?;
                     let direction = parse_direction(
                         &arg_str(args, "direction").unwrap_or_else(|| "outbound".into()),
                     )?;
@@ -1416,7 +1502,9 @@ async fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                         }
                         RuleScope::Bundle => {
                             if target.is_empty() {
-                                return Err("target (bundle_id) is required for bundle scope".into());
+                                return Err(
+                                    "target (bundle_id) is required for bundle scope".into()
+                                );
                             }
                             criteria.bundle_id = Some(target);
                         }
@@ -1442,17 +1530,20 @@ async fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
                             let code = target.to_ascii_uppercase();
                             if code.len() != 2 || !code.chars().all(|c| c.is_ascii_alphabetic()) {
                                 return Err(
-                                    "target must be a two-letter country code for country scope".into()
+                                    "target must be a two-letter country code for country scope"
+                                        .into(),
                                 );
                             }
                             criteria.country = Some(code);
                         }
                         RuleScope::Port | RuleScope::ListeningPort => {
-                            let port = target
-                                .parse::<u16>()
-                                .map_err(|_| "target must be a port number between 1 and 65535".to_string())?;
+                            let port = target.parse::<u16>().map_err(|_| {
+                                "target must be a port number between 1 and 65535".to_string()
+                            })?;
                             if port == 0 {
-                                return Err("target must be a port number between 1 and 65535".into());
+                                return Err(
+                                    "target must be a port number between 1 and 65535".into()
+                                );
                             }
                             criteria.port = Some(port);
                             if scope == RuleScope::ListeningPort {
@@ -1569,7 +1660,12 @@ mod tests {
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
             .collect();
-        for expected in ["ingall_status", "ingall_rules", "ingall_apps", "ingall_network"] {
+        for expected in [
+            "ingall_status",
+            "ingall_rules",
+            "ingall_apps",
+            "ingall_network",
+        ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
         assert_eq!(tools.as_array().unwrap().len(), 4);
@@ -1581,7 +1677,10 @@ mod tests {
 
     #[test]
     fn rule_argument_parsers_validate_inputs() {
-        assert!(matches!(parse_scope("listening_port"), Ok(RuleScope::ListeningPort)));
+        assert!(matches!(
+            parse_scope("listening_port"),
+            Ok(RuleScope::ListeningPort)
+        ));
         assert!(parse_scope("nonsense").is_err());
         assert!(matches!(parse_action("block"), Ok(RuleAction::Block)));
         assert!(matches!(parse_direction("both"), Ok(Direction::Both)));
@@ -1625,7 +1724,10 @@ mod tests {
             "action": "block",
             "enabled": true
         });
-        assert_eq!(audit_action("ingall_rules", &create_args), "ingall_rules.create");
+        assert_eq!(
+            audit_action("ingall_rules", &create_args),
+            "ingall_rules.create"
+        );
         let detail = audit_detail("ingall_rules", &create_args, Some(&created_rule));
         assert!(detail.contains("Created rule 'Block RU' (rule-9f2a)"));
         assert!(detail.contains("scope=country"));
@@ -1633,7 +1735,10 @@ mod tests {
 
         let posture = json!({"egressIp": "203.0.113.4", "city": "Toronto"});
         let posture_args = json!({"view": "posture"});
-        assert_eq!(audit_action("ingall_network", &posture_args), "ingall_network.posture");
+        assert_eq!(
+            audit_action("ingall_network", &posture_args),
+            "ingall_network.posture"
+        );
         let detail = audit_detail("ingall_network", &posture_args, Some(&posture));
         assert!(detail.contains("egress 203.0.113.4"));
         assert!(detail.contains("Toronto"));

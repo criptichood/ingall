@@ -12,7 +12,6 @@ use std::net::IpAddr;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, RwLock};
 
-const NFT_TABLE: &str = "inet ingall_firewall";
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const CGROUP_BASE: &str = "/sys/fs/cgroup/ingall";
 
@@ -114,7 +113,13 @@ impl LinuxBackend {
 fn cgroup_slug(app_id: &str) -> String {
     let s: String = app_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     if s.is_empty() {
         "app".into()
@@ -161,14 +166,6 @@ fn l4_proto(proto: Option<Protocol>) -> &'static str {
         Some(Protocol::Udp) => "meta l4proto udp",
         _ => "meta l4proto { tcp, udp }",
     }
-}
-
-fn addr_expr_family(addr: &str) -> Option<&'static str> {
-    let ip: IpAddr = addr.parse().ok()?;
-    Some(match ip {
-        IpAddr::V4(_) => "ip",
-        IpAddr::V6(_) => "ip6",
-    })
 }
 
 fn push_addr_rules(
@@ -228,10 +225,16 @@ pub fn render_linux_nft_rules(
         if settings.panic_allow_dhcp_ndp {
             out_lines.push("udp sport 68 udp dport 67 accept".into());
             out_lines.push("udp sport 67 udp dport 68 accept".into());
-            out_lines.push("icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept".into());
+            out_lines.push(
+                "icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept"
+                    .into(),
+            );
             in_lines.push("udp sport 67 udp dport 68 accept".into());
             in_lines.push("udp sport 68 udp dport 67 accept".into());
-            in_lines.push("icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept".into());
+            in_lines.push(
+                "icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept"
+                    .into(),
+            );
         }
         out_lines.push("drop".into());
         in_lines.push("drop".into());
@@ -264,7 +267,8 @@ pub fn render_linux_nft_rules(
                 }
                 RuleScope::ListeningPort => {
                     let Some(port) = m.port else {
-                        unsupported.push(format!("rule '{}': listening_port without port", rule.name));
+                        unsupported
+                            .push(format!("rule '{}': listening_port without port", rule.name));
                         continue;
                     };
                     in_lines.push(format!("{l4} dport {port} drop"));
@@ -275,8 +279,12 @@ pub fn render_linux_nft_rules(
                         continue;
                     };
                     match rule.direction {
-                        ingall_core::Direction::Outbound => out_lines.push(format!("{l4} dport {port} drop")),
-                        ingall_core::Direction::Inbound => in_lines.push(format!("{l4} dport {port} drop")),
+                        ingall_core::Direction::Outbound => {
+                            out_lines.push(format!("{l4} dport {port} drop"))
+                        }
+                        ingall_core::Direction::Inbound => {
+                            in_lines.push(format!("{l4} dport {port} drop"))
+                        }
                         ingall_core::Direction::Both => {
                             out_lines.push(format!("{l4} dport {port} drop"));
                             in_lines.push(format!("{l4} dport {port} drop"));
@@ -299,7 +307,10 @@ pub fn render_linux_nft_rules(
                 }
                 RuleScope::Country => {
                     let Some(code) = m.country.as_deref() else {
-                        unsupported.push(format!("rule '{}': country rule without country", rule.name));
+                        unsupported.push(format!(
+                            "rule '{}': country rule without country",
+                            rule.name
+                        ));
                         continue;
                     };
                     let nets = geo.cidrs_for_country(code);
@@ -341,7 +352,8 @@ pub fn render_linux_nft_rules(
         script.push_str(l);
         script.push('\n');
     }
-    script.push_str("  }\n  chain input {\n    type filter hook input priority 0; policy accept;\n");
+    script
+        .push_str("  }\n  chain input {\n    type filter hook input priority 0; policy accept;\n");
     for l in &in_lines {
         script.push_str("    ");
         script.push_str(l);
@@ -425,7 +437,11 @@ impl FirewallBackend for LinuxBackend {
         let before = active.len();
         active.retain(|_, flow| policy.evaluate(flow).action != RuleAction::Block);
         Ok(ApplyPolicyReport {
-            applied_rules: if nft_rules > 0 { nft_rules } else { policy.rules.len() },
+            applied_rules: if nft_rules > 0 {
+                nft_rules
+            } else {
+                policy.rules.len()
+            },
             revoked_active_flows: before - active.len(),
         })
     }
@@ -474,8 +490,9 @@ impl FirewallBackend for LinuxBackend {
                 return Ok(false);
             }
         }
-        std::fs::write(&procs, &pid_s)
-            .map_err(|e| OsNetError::BackendFailure(format!("cannot move pid {pid} to {dir}: {e}")))?;
+        std::fs::write(&procs, &pid_s).map_err(|e| {
+            OsNetError::BackendFailure(format!("cannot move pid {pid} to {dir}: {e}"))
+        })?;
         if let Ok(mut applied) = self.applied_cgroups.lock() {
             applied.insert(slug);
         }
@@ -515,7 +532,12 @@ impl FirewallBackend for LinuxBackend {
                             let owned = trimmed.contains("ingall_firewall");
                             rules.push(NativeFirewallRule {
                                 source: "nftables".into(),
-                                owner: if owned { "ingall" } else { "system/third-party" }.into(),
+                                owner: if owned {
+                                    "ingall"
+                                } else {
+                                    "system/third-party"
+                                }
+                                .into(),
                                 target: trimmed.to_string(),
                                 action: "table".into(),
                                 enabled: true,
@@ -539,7 +561,10 @@ impl FirewallBackend for LinuxBackend {
                 );
             }
             if !self.ebpf_available {
-                notes.push("eBPF enforcer (aya) not implemented; nftables + cgroup v2 is used instead.".into());
+                notes.push(
+                    "eBPF enforcer (aya) not implemented; nftables + cgroup v2 is used instead."
+                        .into(),
+                );
             }
 
             Ok(NativeFirewallStatus {
@@ -639,14 +664,54 @@ mod tests {
     #[test]
     fn renders_nft_ruleset_for_ports_cidrs_and_apps() {
         let rules = vec![
-            rule("block-443-tcp", RuleScope::Port, Direction::Outbound, RuleMatch { port: Some(443), protocol: Some(Protocol::Tcp), ..Default::default() }),
-            rule("local-5173", RuleScope::ListeningPort, Direction::Inbound, RuleMatch { port: Some(5173), localhost_only: true, ..Default::default() }),
-            rule("block-cidr", RuleScope::Cidr, Direction::Outbound, RuleMatch { cidr: Some("185.220.100.0/22".into()), ..Default::default() }),
-            rule("block-ip-both", RuleScope::Ip, Direction::Both, RuleMatch { ip: Some("203.0.113.9".into()), protocol: Some(Protocol::Udp), ..Default::default() }),
+            rule(
+                "block-443-tcp",
+                RuleScope::Port,
+                Direction::Outbound,
+                RuleMatch {
+                    port: Some(443),
+                    protocol: Some(Protocol::Tcp),
+                    ..Default::default()
+                },
+            ),
+            rule(
+                "local-5173",
+                RuleScope::ListeningPort,
+                Direction::Inbound,
+                RuleMatch {
+                    port: Some(5173),
+                    localhost_only: true,
+                    ..Default::default()
+                },
+            ),
+            rule(
+                "block-cidr",
+                RuleScope::Cidr,
+                Direction::Outbound,
+                RuleMatch {
+                    cidr: Some("185.220.100.0/22".into()),
+                    ..Default::default()
+                },
+            ),
+            rule(
+                "block-ip-both",
+                RuleScope::Ip,
+                Direction::Both,
+                RuleMatch {
+                    ip: Some("203.0.113.9".into()),
+                    protocol: Some(Protocol::Udp),
+                    ..Default::default()
+                },
+            ),
         ];
         let mut isolated = HashSet::new();
         isolated.insert("app-brave-browser".to_string());
-        let (script, unsupported) = render_linux_nft_rules(&DaemonSettings::default(), &rules, &GeoIpResolver::default(), &isolated);
+        let (script, unsupported) = render_linux_nft_rules(
+            &DaemonSettings::default(),
+            &rules,
+            &GeoIpResolver::default(),
+            &isolated,
+        );
         assert!(unsupported.is_empty(), "{unsupported:?}");
         assert!(script.contains("table inet ingall_firewall"));
         assert!(script.contains("oifname \"lo\" accept"));
@@ -661,9 +726,12 @@ mod tests {
 
     #[test]
     fn renders_nft_panic_ruleset() {
-        let mut settings = DaemonSettings::default();
-        settings.panic_mode = true;
-        let (script, _) = render_linux_nft_rules(&settings, &[], &GeoIpResolver::default(), &HashSet::new());
+        let settings = DaemonSettings {
+            panic_mode: true,
+            ..Default::default()
+        };
+        let (script, _) =
+            render_linux_nft_rules(&settings, &[], &GeoIpResolver::default(), &HashSet::new());
         assert!(script.contains("udp sport 68 udp dport 67 accept"));
         assert!(script.contains("icmpv6 type"));
         // Last rule in both chains is an unconditional drop.
@@ -673,10 +741,25 @@ mod tests {
 
     #[test]
     fn default_block_and_domain_note() {
-        let mut settings = DaemonSettings::default();
-        settings.default_policy = RuleAction::Block;
-        let rules = vec![rule("dom", RuleScope::Domain, Direction::Outbound, RuleMatch { domain: Some("*.ads.example".into()), ..Default::default() })];
-        let (script, unsupported) = render_linux_nft_rules(&settings, &rules, &GeoIpResolver::default(), &HashSet::new());
+        let settings = DaemonSettings {
+            default_policy: RuleAction::Block,
+            ..Default::default()
+        };
+        let rules = vec![rule(
+            "dom",
+            RuleScope::Domain,
+            Direction::Outbound,
+            RuleMatch {
+                domain: Some("*.ads.example".into()),
+                ..Default::default()
+            },
+        )];
+        let (script, unsupported) = render_linux_nft_rules(
+            &settings,
+            &rules,
+            &GeoIpResolver::default(),
+            &HashSet::new(),
+        );
         assert!(script.contains("meta l4proto { tcp, udp } drop"));
         assert_eq!(unsupported.len(), 1);
     }

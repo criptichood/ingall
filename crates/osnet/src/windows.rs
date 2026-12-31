@@ -12,6 +12,7 @@ use std::sync::{Mutex, RwLock};
 
 const RULES_GROUP: &str = "Ingall Rules";
 const APPS_GROUP: &str = "Ingall Apps";
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const PROBE_GROUP: &str = "Ingall Probe";
 
 /// Windows backend: Windows Defender Firewall (WFP under the hood) programmed
@@ -71,9 +72,16 @@ impl WindowsBackend {
     }
 
     fn delete_group(group: &str) {
-        let _ = Self::netsh(&["firewall", "delete", "rule", "name=all", &format!("group={group}")]);
+        let _ = Self::netsh(&[
+            "firewall",
+            "delete",
+            "rule",
+            "name=all",
+            &format!("group={group}"),
+        ]);
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     fn add_rule(group: &str, name: &str, dir: &str, extra: &[String]) -> Result<(), String> {
         let mut args: Vec<String> = vec![
             "firewall".into(),
@@ -112,14 +120,16 @@ fn detect_firewall_driver() -> bool {
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
-        let _ = Command::new("netsh").args([
-            "advfirewall",
-            "firewall",
-            "delete",
-            "rule",
-            "name=all",
-            &format!("group={PROBE_GROUP}"),
-        ]).output();
+        let _ = Command::new("netsh")
+            .args([
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                "name=all",
+                &format!("group={PROBE_GROUP}"),
+            ])
+            .output();
         add
     }
     #[cfg(not(target_os = "windows"))]
@@ -193,7 +203,11 @@ pub fn render_windows_firewall_rules(
                     unsupported.push(format!("rule '{}': listening_port without port", rule.name));
                     continue;
                 };
-                push("in", vec![proto.clone(), format!("localport={port}")], &mut out);
+                push(
+                    "in",
+                    vec![proto.clone(), format!("localport={port}")],
+                    &mut out,
+                );
             }
             RuleScope::Port => {
                 let Some(port) = m.port else {
@@ -229,7 +243,10 @@ pub fn render_windows_firewall_rules(
             }
             RuleScope::Country => {
                 let Some(code) = m.country.as_deref() else {
-                    unsupported.push(format!("rule '{}': country rule without country", rule.name));
+                    unsupported.push(format!(
+                        "rule '{}': country rule without country",
+                        rule.name
+                    ));
                     continue;
                 };
                 let nets = geo.cidrs_for_country(code);
@@ -243,7 +260,7 @@ pub fn render_windows_firewall_rules(
                 }
                 for d in dirs {
                     for net in &nets {
-                        push(d.clone(), vec![proto.clone(), format!("remoteip={net}")], &mut out);
+                        push(d, vec![proto.clone(), format!("remoteip={net}")], &mut out);
                     }
                 }
             }
@@ -357,7 +374,11 @@ impl FirewallBackend for WindowsBackend {
         let before = active.len();
         active.retain(|_, flow| policy.evaluate(flow).action != RuleAction::Block);
         Ok(ApplyPolicyReport {
-            applied_rules: if applied > 0 { applied } else { policy.rules.len() },
+            applied_rules: if applied > 0 {
+                applied
+            } else {
+                policy.rules.len()
+            },
             revoked_active_flows: before - active.len(),
         })
     }
@@ -437,7 +458,10 @@ impl FirewallBackend for WindowsBackend {
                 "enforcement=windows-firewall groups='{RULES_GROUP}','{APPS_GROUP}'"
             ))
         } else {
-            Some("enforcement=observe-only reason=elevated netsh/Windows Firewall unavailable".into())
+            Some(
+                "enforcement=observe-only reason=elevated netsh/Windows Firewall unavailable"
+                    .into(),
+            )
         }
     }
 
@@ -470,13 +494,24 @@ impl FirewallBackend for WindowsBackend {
                     source: "windows-defender-firewall".into(),
                     owner: "microsoft".into(),
                     target: "allprofiles".into(),
-                    action: if s.contains("ON") { "enabled" } else { "disabled" }.into(),
+                    action: if s.contains("ON") {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                    .into(),
                     enabled: s.contains("ON"),
                     ingall_owned: false,
                 });
             }
             if let Ok(out) = Command::new("netsh")
-                .args(["advfirewall", "firewall", "show", "rule", &format!("group={RULES_GROUP}")])
+                .args([
+                    "advfirewall",
+                    "firewall",
+                    "show",
+                    "rule",
+                    &format!("group={RULES_GROUP}"),
+                ])
                 .output()
             {
                 if out.status.success() && !out.stdout.is_empty() {
@@ -564,14 +599,43 @@ mod tests {
 
     #[test]
     fn renders_netsh_rules_for_ports_ips_and_default_block() {
-        let mut settings = DaemonSettings::default();
-        settings.default_policy = RuleAction::Block;
+        let settings = DaemonSettings {
+            default_policy: RuleAction::Block,
+            ..Default::default()
+        };
         let rules = vec![
-            rule("block-443-tcp", RuleScope::Port, Direction::Outbound, RuleMatch { port: Some(443), protocol: Some(Protocol::Tcp), ..Default::default() }),
-            rule("local-5173", RuleScope::ListeningPort, Direction::Inbound, RuleMatch { port: Some(5173), localhost_only: true, ..Default::default() }),
-            rule("block-cidr", RuleScope::Cidr, Direction::Outbound, RuleMatch { cidr: Some("185.220.100.0/22".into()), ..Default::default() }),
+            rule(
+                "block-443-tcp",
+                RuleScope::Port,
+                Direction::Outbound,
+                RuleMatch {
+                    port: Some(443),
+                    protocol: Some(Protocol::Tcp),
+                    ..Default::default()
+                },
+            ),
+            rule(
+                "local-5173",
+                RuleScope::ListeningPort,
+                Direction::Inbound,
+                RuleMatch {
+                    port: Some(5173),
+                    localhost_only: true,
+                    ..Default::default()
+                },
+            ),
+            rule(
+                "block-cidr",
+                RuleScope::Cidr,
+                Direction::Outbound,
+                RuleMatch {
+                    cidr: Some("185.220.100.0/22".into()),
+                    ..Default::default()
+                },
+            ),
         ];
-        let (sets, unsupported) = render_windows_firewall_rules(&settings, &rules, &GeoIpResolver::default());
+        let (sets, unsupported) =
+            render_windows_firewall_rules(&settings, &rules, &GeoIpResolver::default());
         assert!(unsupported.is_empty(), "{unsupported:?}");
         let flat: Vec<String> = sets.iter().flat_map(|v| v.iter().cloned()).collect();
         assert!(flat.iter().any(|s| s == "protocol=TCP"));
@@ -580,14 +644,19 @@ mod tests {
         assert!(flat.iter().any(|s| s == "remoteip=185.220.100.0/22"));
         assert!(flat.iter().any(|s| s == &format!("group={RULES_GROUP}")));
         // default block: unconditional outbound block
-        assert!(sets.iter().any(|v| v.contains(&"dir=out".to_string()) && !v.iter().any(|x| x.starts_with("remoteport=")) && v.contains(&"protocol=any".to_string())));
+        assert!(sets.iter().any(|v| v.contains(&"dir=out".to_string())
+            && !v.iter().any(|x| x.starts_with("remoteport="))
+            && v.contains(&"protocol=any".to_string())));
     }
 
     #[test]
     fn renders_panic_rules() {
-        let mut settings = DaemonSettings::default();
-        settings.panic_mode = true;
-        let (sets, unsupported) = render_windows_firewall_rules(&settings, &[], &GeoIpResolver::default());
+        let settings = DaemonSettings {
+            panic_mode: true,
+            ..Default::default()
+        };
+        let (sets, unsupported) =
+            render_windows_firewall_rules(&settings, &[], &GeoIpResolver::default());
         assert_eq!(sets.len(), 2);
         assert!(sets[0].contains(&"dir=out".to_string()));
         assert!(sets[1].contains(&"dir=in".to_string()));

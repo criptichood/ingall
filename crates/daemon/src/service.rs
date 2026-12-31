@@ -299,11 +299,7 @@ impl DaemonService {
 
     /// Ask the backend to enforce the active policy against one destination
     /// observed for a blocked flow. Returns Ok(true) when newly enforced.
-    pub fn enforce_destination(
-        &self,
-        app_key: &str,
-        ip: std::net::IpAddr,
-    ) -> Result<bool, String> {
+    pub fn enforce_destination(&self, app_key: &str, ip: std::net::IpAddr) -> Result<bool, String> {
         self.backend
             .enforce_destination(app_key, ip)
             .map_err(|e| e.to_string())

@@ -21,7 +21,11 @@ pub fn bundle_root(path: &str) -> Option<String> {
     for comp in Path::new(path).components() {
         prefix.push(comp.as_os_str());
         if let std::path::Component::Normal(name) = comp {
-            if name.to_string_lossy().to_ascii_lowercase().ends_with(".app") {
+            if name
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(".app")
+            {
                 return Some(prefix.to_string_lossy().into_owned());
             }
         }
@@ -106,7 +110,11 @@ fn bundle_info(bundle_path: &str) -> BundleInfo {
 /// process already exited between samples).
 pub fn cli_identity(command: &str, now_s: i64) -> AppIdentity {
     let trimmed = command.trim();
-    let name = if trimmed.is_empty() { "unknown" } else { trimmed };
+    let name = if trimmed.is_empty() {
+        "unknown"
+    } else {
+        trimmed
+    };
     AppIdentity {
         app_id: format!("app-{}", slug(name)),
         display_name: name.to_string(),

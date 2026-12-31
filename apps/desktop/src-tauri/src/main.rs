@@ -20,6 +20,7 @@ const DEFAULT_SOCKET_PATH: &str = "/tmp/ingalld.sock";
 /// Linux systemd unit (`packaging/linux/ingalld.service`) listens here.
 const LINUX_SYSTEMD_SOCKET_PATH: &str = "/run/ingall/ingalld.sock";
 /// Windows service named pipe (`packaging/windows/install-service.ps1`).
+#[cfg_attr(not(windows), allow(dead_code))]
 const DEFAULT_PIPE_PATH: &str = r"\\.\pipe\ingalld";
 
 /// Resolve the daemon socket: `INGALL_SOCKET`, then the dev default, then the
@@ -37,10 +38,7 @@ fn daemon_socket_candidates() -> Vec<String> {
     out
 }
 
-async fn daemon_roundtrip<S>(
-    stream: S,
-    command: IpcCommand,
-) -> Result<IpcResponseEnvelope, String>
+async fn daemon_roundtrip<S>(stream: S, command: IpcCommand) -> Result<IpcResponseEnvelope, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -69,7 +67,9 @@ where
 }
 
 #[cfg(unix)]
-pub(crate) async fn send_daemon_command(command: IpcCommand) -> Result<IpcResponseEnvelope, String> {
+pub(crate) async fn send_daemon_command(
+    command: IpcCommand,
+) -> Result<IpcResponseEnvelope, String> {
     let mut stream = None;
     let mut socket_path = String::new();
     let mut default_err: Option<String> = None;
@@ -100,7 +100,9 @@ pub(crate) async fn send_daemon_command(command: IpcCommand) -> Result<IpcRespon
 
 /// Windows: connect to the `ingalld` named pipe (`\\.\pipe\ingalld`).
 #[cfg(windows)]
-pub(crate) async fn send_daemon_command(command: IpcCommand) -> Result<IpcResponseEnvelope, String> {
+pub(crate) async fn send_daemon_command(
+    command: IpcCommand,
+) -> Result<IpcResponseEnvelope, String> {
     use tokio::net::windows::named_pipe::ClientOptions;
 
     let pipe = std::env::var("INGALL_SOCKET")
@@ -124,9 +126,9 @@ async fn daemon_request(command: IpcCommand) -> Result<IpcResponseEnvelope, Stri
 }
 
 /* --------------------------------------------------------------------------
-   App icons (macOS): resolve the outermost .app bundle for a binary path and
-   render its NSWorkspace icon to a 128x128 PNG data URL. Cached per bundle.
-   -------------------------------------------------------------------------- */
+App icons (macOS): resolve the outermost .app bundle for a binary path and
+render its NSWorkspace icon to a 128x128 PNG data URL. Cached per bundle.
+-------------------------------------------------------------------------- */
 fn icon_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -141,7 +143,11 @@ fn resolve_app_bundle(path: &str) -> String {
     for comp in Path::new(path).components() {
         prefix.push(comp.as_os_str());
         if let std::path::Component::Normal(name) = comp {
-            if name.to_string_lossy().to_ascii_lowercase().ends_with(".app") {
+            if name
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(".app")
+            {
                 return prefix.to_string_lossy().to_string();
             }
         }
@@ -152,7 +158,8 @@ fn resolve_app_bundle(path: &str) -> String {
 #[tauri::command]
 async fn get_app_icon(app: tauri::AppHandle, path: String) -> Result<Option<String>, String> {
     let bundle = resolve_app_bundle(&path);
-    let is_app_bundle = bundle.to_ascii_lowercase().ends_with(".app") && Path::new(&bundle).exists();
+    let is_app_bundle =
+        bundle.to_ascii_lowercase().ends_with(".app") && Path::new(&bundle).exists();
     let key = if is_app_bundle { bundle.clone() } else { path };
 
     if let Ok(cache) = icon_cache().lock() {
@@ -225,7 +232,12 @@ fn extract_png_from_icns(bytes: &[u8]) -> Option<&[u8]> {
     let mut pos = 8usize;
     while pos + 8 <= bytes.len() {
         let typ = &bytes[pos..pos + 4];
-        let len = u32::from_be_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]]) as usize;
+        let len = u32::from_be_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
         if len < 8 || pos + len > bytes.len() {
             break;
         }
@@ -316,10 +328,8 @@ fn render_workspace_icon(bundle_path: &str) -> Option<String> {
         image.drawInRect(rect);
         NSGraphicsContext::restoreGraphicsState_class();
 
-        let png = rep.representationUsingType_properties(
-            NSBitmapImageFileType::PNG,
-            &NSDictionary::new(),
-        )?;
+        let png = rep
+            .representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())?;
         let bytes = png.to_vec();
         if bytes.is_empty() {
             return None;
@@ -334,10 +344,10 @@ fn render_workspace_icon(_bundle_path: &str) -> Option<String> {
 }
 
 /* --------------------------------------------------------------------------
-   Local machine location: detect the public egress IP (so VPN / network changes
-   move the "This device" marker) via HTTPS lookup, then fall back to the system
-   time zone when offline. Source is reported to the UI.
-   -------------------------------------------------------------------------- */
+Local machine location: detect the public egress IP (so VPN / network changes
+move the "This device" marker) via HTTPS lookup, then fall back to the system
+time zone when offline. Source is reported to the UI.
+-------------------------------------------------------------------------- */
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LocalLocation {
@@ -415,10 +425,7 @@ fn local_location() -> Option<LocalLocation> {
         let tz = parts.next().unwrap_or("").trim();
         if tz == timezone {
             let (lat, lon) = parse_tab_coords(coords)?;
-            let city = timezone
-                .rsplit('/')
-                .next()
-                .map(|s| s.replace('_', " "));
+            let city = timezone.rsplit('/').next().map(|s| s.replace('_', " "));
             return Some(LocalLocation {
                 lat,
                 lon,
@@ -565,11 +572,7 @@ fn parse_egress_json(v: &serde_json::Value) -> Option<LocalLocation> {
         .filter(|s| s.len() == 2);
     let timezone = v
         .get("timezone")
-        .and_then(|t| {
-            t.get("id")
-                .and_then(|x| x.as_str())
-                .or_else(|| t.as_str())
-        })
+        .and_then(|t| t.get("id").and_then(|x| x.as_str()).or_else(|| t.as_str()))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
@@ -626,9 +629,9 @@ fn parse_egress_json(v: &serde_json::Value) -> Option<LocalLocation> {
 }
 
 /* --------------------------------------------------------------------------
-   System network posture: default routes (VPN tunnel detection), system
-   proxy (HTTP/SOCKS/PAC), connected native VPN services, and DNS resolvers.
-   -------------------------------------------------------------------------- */
+System network posture: default routes (VPN tunnel detection), system
+proxy (HTTP/SOCKS/PAC), connected native VPN services, and DNS resolvers.
+-------------------------------------------------------------------------- */
 #[derive(Debug, Default)]
 struct NetworkContext {
     default_route_v4: Option<String>,
@@ -639,7 +642,10 @@ struct NetworkContext {
 }
 
 fn cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new(program).args(args).output().ok()?;
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -721,10 +727,8 @@ fn parse_dns_servers(text: &str) -> Vec<String> {
         let line = line.trim();
         let candidate = if let Some(rest) = line.strip_prefix("nameserver[") {
             rest.split_once(':').map(|(_, v)| v.trim())
-        } else if let Some(rest) = line.strip_prefix("nameserver ") {
-            Some(rest.trim())
         } else {
-            None
+            line.strip_prefix("nameserver ").map(|rest| rest.trim())
         };
         let Some(raw) = candidate else { continue };
         let Some(ip) = raw.split_whitespace().next() else {
@@ -901,10 +905,10 @@ fn apply_system_timezone(timezone: &str) -> Result<String, String> {
 }
 
 /* --------------------------------------------------------------------------
-   In-app privileged setup: installs the background daemon + boot LaunchDaemon
-   + PF anchor via the standard macOS administrator prompt. Uses the helper
-   script and daemon binary bundled inside the app (Contents/Resources).
-   -------------------------------------------------------------------------- */
+In-app privileged setup: installs the background daemon + boot LaunchDaemon
++ PF anchor via the standard macOS administrator prompt. Uses the helper
+script and daemon binary bundled inside the app (Contents/Resources).
+-------------------------------------------------------------------------- */
 fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -1038,7 +1042,11 @@ fn read_protection_log() -> String {
             }
             let lines: Vec<&str> = content.lines().collect();
             let start = lines.len().saturating_sub(60);
-            out.push_str(&format!("== {p} (last {} of {} lines) ==\n", lines.len() - start, lines.len()));
+            out.push_str(&format!(
+                "== {p} (last {} of {} lines) ==\n",
+                lines.len() - start,
+                lines.len()
+            ));
             out.push_str(&lines[start..].join("\n"));
             out.push_str("\n\n");
         }
@@ -1050,8 +1058,8 @@ fn read_protection_log() -> String {
 }
 
 /* --------------------------------------------------------------------------
-   Per-IP GeoIP/ASN enrichment for the destination map.
-   -------------------------------------------------------------------------- */
+Per-IP GeoIP/ASN enrichment for the destination map.
+-------------------------------------------------------------------------- */
 fn geoip_resolver() -> &'static ingall_geoip::GeoIpResolver {
     static RESOLVER: OnceLock<ingall_geoip::GeoIpResolver> = OnceLock::new();
     RESOLVER.get_or_init(ingall_geoip::GeoIpResolver::default)
@@ -1094,9 +1102,22 @@ fn lookup_ips(ips: Vec<String>) -> Vec<IpGeo> {
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
-            let show_item = MenuItem::with_id(app, "show", "Open Ingall Firewall", true, None::<&str>)?;
-            let panic_on = MenuItem::with_id(app, "panic_on", "Engage Panic Killswitch", true, None::<&str>)?;
-            let panic_off = MenuItem::with_id(app, "panic_off", "Restore Normal Firewall", true, None::<&str>)?;
+            let show_item =
+                MenuItem::with_id(app, "show", "Open Ingall Firewall", true, None::<&str>)?;
+            let panic_on = MenuItem::with_id(
+                app,
+                "panic_on",
+                "Engage Panic Killswitch",
+                true,
+                None::<&str>,
+            )?;
+            let panic_off = MenuItem::with_id(
+                app,
+                "panic_off",
+                "Restore Normal Firewall",
+                true,
+                None::<&str>,
+            )?;
             let quit_item = MenuItem::with_id(
                 app,
                 "quit",
@@ -1119,12 +1140,14 @@ fn main() {
                     }
                     "panic_on" => {
                         tauri::async_runtime::spawn(async {
-                            let _ = send_daemon_command(IpcCommand::SetPanic { enabled: true }).await;
+                            let _ =
+                                send_daemon_command(IpcCommand::SetPanic { enabled: true }).await;
                         });
                     }
                     "panic_off" => {
                         tauri::async_runtime::spawn(async {
-                            let _ = send_daemon_command(IpcCommand::SetPanic { enabled: false }).await;
+                            let _ =
+                                send_daemon_command(IpcCommand::SetPanic { enabled: false }).await;
                         });
                     }
                     "quit" => {
@@ -1328,7 +1351,10 @@ mod tests {
         );
 
         let dns = "DNS configuration\n  nameserver[0] : 192.168.1.1\n  nameserver[1] : 1.1.1.1\n  nameserver[2] : 192.168.1.1\n";
-        assert_eq!(parse_dns_servers(dns), vec!["192.168.1.1".to_string(), "1.1.1.1".to_string()]);
+        assert_eq!(
+            parse_dns_servers(dns),
+            vec!["192.168.1.1".to_string(), "1.1.1.1".to_string()]
+        );
     }
 
     #[cfg(unix)]
@@ -1341,7 +1367,10 @@ mod tests {
 
     #[test]
     fn quotes_paths_for_the_authorization_prompt() {
-        assert_eq!(shell_single_quote("/Applications/Ingall Firewall.app/x"), "'/Applications/Ingall Firewall.app/x'");
+        assert_eq!(
+            shell_single_quote("/Applications/Ingall Firewall.app/x"),
+            "'/Applications/Ingall Firewall.app/x'"
+        );
         assert_eq!(shell_single_quote("it's"), "'it'\\''s'");
         assert_eq!(applescript_escape("a \"b\" c"), "a \\\"b\\\" c");
     }

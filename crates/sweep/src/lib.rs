@@ -168,7 +168,8 @@ pub fn run_deterministic_sweep(
         rule: Option<String>,
         is_lolbin: bool,
     }
-    let mut by_app: std::collections::BTreeMap<String, AppBurst> = std::collections::BTreeMap::new();
+    let mut by_app: std::collections::BTreeMap<String, AppBurst> =
+        std::collections::BTreeMap::new();
     for ev in alerts {
         if now_ms - ev.ts_ms > WINDOW_MS {
             continue; // older than a week: age out of the active sweep

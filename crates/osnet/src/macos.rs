@@ -156,7 +156,11 @@ impl FirewallBackend for MacOsBackend {
         let revoked = before - active.len();
 
         Ok(ApplyPolicyReport {
-            applied_rules: if pf_rules > 0 { pf_rules } else { policy.rules.len() },
+            applied_rules: if pf_rules > 0 {
+                pf_rules
+            } else {
+                policy.rules.len()
+            },
             revoked_active_flows: revoked,
         })
     }
